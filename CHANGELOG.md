@@ -8,8 +8,13 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [Unreleased]
 
+## [0.1.27]
+
 ### English
 
+- Updates, release notes and the project link now come from
+  github.com/EduAlexxis/Muelle, so a release of the original project cannot
+  replace this version.
 - The menu bar's control center button opens Muelle's own control center, laid
   out like the one on macOS: Wi-Fi, Bluetooth, nearby sharing, Focus, Task
   View, casting, what is playing, screen brightness, volume, dark mode,
@@ -203,6 +208,9 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### Español
 
+- Las actualizaciones, las notas de versión y el enlace del proyecto vienen
+  ahora de github.com/EduAlexxis/Muelle, así una versión del proyecto original
+  no puede reemplazar esta.
 - El botón del centro de control de la barra superior abre un centro de control
   propio de Muelle, dispuesto como el de macOS: Wi-Fi, Bluetooth, compartir con
   dispositivos cercanos, Concentración, Vista de tareas, transmitir, lo que se
