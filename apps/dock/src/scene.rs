@@ -14,15 +14,16 @@ use muelle_core::{
     magnify::Magnified,
 };
 use windows::{
+    Foundation::TimeSpan,
     UI::{
         Color,
         Composition::{
-            CompositionBrush, CompositionColorSpace, CompositionRoundedRectangleGeometry,
-            CompositionStretch, CompositionSurfaceBrush, ContainerVisual, ShapeVisual,
-            SpriteVisual, Visual,
+            AnimationIterationBehavior, CompositionBrush, CompositionColorSpace,
+            CompositionRoundedRectangleGeometry, CompositionStretch, CompositionSurfaceBrush,
+            ContainerVisual, ShapeVisual, SpriteVisual, Visual,
         },
     },
-    core::Interface,
+    core::{Interface, h},
 };
 use windows_numerics::{Vector2, Vector3};
 
@@ -30,7 +31,11 @@ use crate::{
     appearance::{Look, Material},
     gfx::{Gfx, LabelBrush},
 };
-use muelle_shell::{app_badges::Badge, icons::IconImage};
+use muelle_shell::{
+    app_badges::Badge,
+    icons::IconImage,
+    taskband::{Progress, ProgressState},
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
@@ -40,8 +45,8 @@ pub struct Theme {
     tint: Color,
     /// A neutral, static optical coating; no capture, shader or animation loop.
     lens: bool,
-    /// Folders and window cards hold text: a clear dock still gets a
-    /// panel that keeps it readable.
+    /// Shared text-panel tint over the native blurred backdrop,
+    /// with a denser frosted preset and a lighter clear/liquid coating.
     panel_tint: Color,
     /// Top of the light that falls on the glass, fading by the middle.
     sheen: u8,
@@ -115,15 +120,16 @@ impl Theme {
             (Material::LiquidGlass, true) => (76, [245, 95, 25, 220]),
             (Material::LiquidGlass, false) => (60, [220, 70, 20, 185]),
         };
-        let panel_tint = match material {
-            // Text-bearing panels keep a denser surface than the icon-only
-            // dock. Reducing the dock's tint must not wash out popup content.
-            Material::Frosted if light => pick(rgba(250, 251, 253, 212), tint),
-            Material::Frosted => pick(rgba(30, 34, 42, 212), tint),
-            Material::Clear => pick(rgba(24, 24, 28, 150), tint),
-            Material::LiquidGlass if light => pick(rgba(245, 249, 255, 208), tint),
-            Material::LiquidGlass => pick(rgba(26, 32, 42, 208), tint),
-            _ => tint,
+        let panel_tint = match (material, light) {
+            // A single translucent coating over the native blur. Do not add
+            // another luminosity/tint layer: it makes these panels look solid.
+            (Material::Standard, true) => pick(rgba(246, 246, 248, 140), tint),
+            (Material::Standard, false) => pick(rgba(40, 40, 44, 128), tint),
+            (Material::Frosted, true) => pick(rgba(246, 248, 252, 160), tint),
+            (Material::Frosted, false) => pick(rgba(38, 42, 50, 148), tint),
+            (Material::Clear, _) => pick(rgba(24, 24, 28, 112), tint),
+            (Material::LiquidGlass, true) => pick(rgba(245, 249, 255, 132), tint),
+            (Material::LiquidGlass, false) => pick(rgba(26, 32, 42, 120), tint),
         };
         Self {
             light,
@@ -230,31 +236,17 @@ impl Theme {
         }
     }
 
-    /// Uses the context menu tint with the same rim and sheen as the window picker.
-    fn for_popup(light: bool, glass: bool) -> Self {
-        let tint = crate::menu::popup_tint(!light, glass);
-        Self {
-            tint,
-            panel_tint: tint,
-            ..Self::new(Look {
-                material: Material::Standard,
-                light,
-                glass,
-            })
-        }
-    }
-
-    /// Popups inherit their surface owner's complete material. Auto/light/dark keep the
-    /// shared context-menu palette; explicit materials keep their coating and
-    /// denser text-panel tint, including the solid energy-saver fallback.
+    /// All custom popups share the owner's material and text-panel translucency.
+    /// No second context-menu palette; Windows' solid fallback is preserved.
     pub(crate) fn for_popup_look(look: Look) -> Self {
-        match look.material {
-            Material::Standard => Self::for_popup(look.light, look.glass),
-            _ => Self::new(look),
+        let theme = Self::new(look);
+        Self {
+            tint: theme.panel_tint,
+            ..theme
         }
     }
 
-    /// A fixed-size panel using the dock's backdrop, tint, sheen and rim.
+    /// A fixed-size blurred panel using the owner's tint, coating and rim.
     pub fn panel(
         &self,
         gfx: &Gfx,
@@ -265,6 +257,8 @@ impl Theme {
         let stroke = scale.max(1.0);
         let panel = Self {
             tint: self.panel_tint,
+            // Keep the native blur visible without a second milky coating.
+            sheen: if self.lens { self.sheen } else { 0 },
             ..*self
         };
         let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom)?;
@@ -299,21 +293,23 @@ impl GlassSurface {
         outline.SetCornerRadius(v2(radius, radius))?;
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
 
-        let sheen = c.CreateLinearGradientBrush()?;
-        let (start, end) = reflection_axis(if theme.lens { edge } else { DockEdge::Bottom });
-        sheen.SetStartPoint(start)?;
-        sheen.SetEndPoint(end)?;
-        let stops = sheen.ColorStops()?;
-        stops.Append(
-            &c.CreateColorGradientStopWithOffsetAndColor(0.0, rgba(255, 255, 255, theme.sheen))?,
-        )?;
-        let falloff = if theme.lens { 0.22 } else { 0.55 };
-        stops.Append(
-            &c.CreateColorGradientStopWithOffsetAndColor(falloff, rgba(255, 255, 255, 0))?,
-        )?;
-
         let mut fills = theme.fills_on(gfx, edge)?;
-        fills.push(sheen.cast()?);
+        if theme.sheen > 0 {
+            let sheen = c.CreateLinearGradientBrush()?;
+            let (start, end) = reflection_axis(if theme.lens { edge } else { DockEdge::Bottom });
+            sheen.SetStartPoint(start)?;
+            sheen.SetEndPoint(end)?;
+            let stops = sheen.ColorStops()?;
+            stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(
+                0.0,
+                rgba(255, 255, 255, theme.sheen),
+            )?)?;
+            let falloff = if theme.lens { 0.22 } else { 0.55 };
+            stops.Append(
+                &c.CreateColorGradientStopWithOffsetAndColor(falloff, rgba(255, 255, 255, 0))?,
+            )?;
+            fills.push(sheen.cast()?);
+        }
         for brush in &fills {
             let fill = c.CreateSpriteVisual()?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -470,6 +466,119 @@ fn overlay_rect(icon: Rect) -> Rect {
         y: icon.y - side * 0.15,
         width: side,
         height: side,
+    }
+}
+
+/// Where an app's progress bar goes: across the bottom of its icon, inside
+/// it, as macOS draws a download's.
+fn progress_rect(icon: Rect, scale: f32) -> Rect {
+    let width = icon.width * 0.78;
+    let height = (icon.height * 0.1)
+        .clamp(3.0 * scale, 8.0 * scale)
+        .min(icon.height * 0.2);
+    Rect {
+        x: icon.x + (icon.width - width) / 2.0,
+        y: icon.y + icon.height * 0.92 - height,
+        width,
+        height,
+    }
+}
+
+/// The colours of the taskbar's own progress bars: green while working,
+/// yellow when paused, red on an error.
+fn progress_color(state: ProgressState) -> Color {
+    match state {
+        ProgressState::Normal | ProgressState::Indeterminate => rgba(52, 199, 89, 255),
+        ProgressState::Paused => rgba(255, 204, 0, 255),
+        ProgressState::Error => rgba(255, 69, 58, 255),
+    }
+}
+
+/// How long an indeterminate bar takes to fade out and back.
+const BUSY_PULSE: TimeSpan = TimeSpan {
+    Duration: 14_000_000,
+};
+
+/// An app's progress bar on its icon (see `overlays`): a dark track with a
+/// coloured fill. An indeterminate bar is full and pulses; the compositor
+/// runs that animation, so it costs the dock no frames.
+struct ProgressBar {
+    shown: Progress,
+    visual: ContainerVisual,
+    /// Rounds the bar's ends; sized with it.
+    clip: CompositionRoundedRectangleGeometry,
+    fill: SpriteVisual,
+}
+
+impl ProgressBar {
+    fn new(gfx: &Gfx, progress: Progress) -> Result<Self> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        let clip = c.CreateRoundedRectangleGeometry()?;
+        visual.SetClip(&c.CreateGeometricClipWithGeometry(&clip)?)?;
+        let track = c.CreateSpriteVisual()?;
+        track.SetBrush(&c.CreateColorBrushWithColor(rgba(24, 24, 26, 175))?)?;
+        track.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        let fill = c.CreateSpriteVisual()?;
+        let children = visual.Children()?;
+        children.InsertAtTop(&track)?;
+        children.InsertAtTop(&fill)?;
+        let bar = Self {
+            shown: progress,
+            visual,
+            clip,
+            fill,
+        };
+        bar.paint(gfx, progress, None)?;
+        Ok(bar)
+    }
+
+    /// Shows `progress`; a repeated value changes nothing.
+    fn show(&mut self, gfx: &Gfx, progress: Progress) -> Result<()> {
+        if progress != self.shown {
+            self.paint(gfx, progress, Some(self.shown))?;
+            self.shown = progress;
+        }
+        Ok(())
+    }
+
+    fn paint(&self, gfx: &Gfx, progress: Progress, before: Option<Progress>) -> Result<()> {
+        let busy = progress.state == ProgressState::Indeterminate;
+        if before.map(|before| before.state) != Some(progress.state) {
+            let c = &gfx.compositor;
+            self.fill
+                .SetBrush(&c.CreateColorBrushWithColor(progress_color(progress.state))?)?;
+            self.fill.StopAnimation(h!("Opacity"))?;
+            self.fill.SetOpacity(1.0)?;
+            if busy {
+                let pulse = c.CreateScalarKeyFrameAnimation()?;
+                pulse.InsertKeyFrame(0.0, 1.0)?;
+                pulse.InsertKeyFrame(0.5, 0.35)?;
+                pulse.InsertKeyFrame(1.0, 1.0)?;
+                pulse.SetDuration(BUSY_PULSE)?;
+                pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                self.fill.StartAnimation(h!("Opacity"), &pulse)?;
+            }
+        }
+        let done = if busy {
+            1.0
+        } else {
+            progress.fraction.clamp(0.0, 1.0)
+        };
+        self.fill.SetRelativeSizeAdjustment(v2(done, 1.0))?;
+        Ok(())
+    }
+
+    fn place(&self, icon: Rect, scale: f32, opacity: f32, snap: bool) -> Result<()> {
+        let rect = progress_rect(icon, scale);
+        let fit = |value: f32| if snap { value.round() } else { value };
+        let size = v2(fit(rect.width), fit(rect.height));
+        self.visual.SetOffset(v3(fit(rect.x), fit(rect.y)))?;
+        self.visual.SetSize(size)?;
+        self.clip.SetSize(size)?;
+        self.clip.SetCornerRadius(v2(size.Y / 2.0, size.Y / 2.0))?;
+        self.visual.SetOpacity(opacity)?;
+        Ok(())
     }
 }
 
@@ -689,6 +798,132 @@ mod attention_tests {
     }
 
     #[test]
+    fn progress_bars_sit_inside_the_bottom_of_small_magnified_and_high_dpi_icons() {
+        for (side, scale) in [(24.0, 1.0), (48.0, 1.0), (77.0, 1.6), (40.0, 2.5)] {
+            let icon = Rect {
+                x: 10.0,
+                y: 5.0,
+                width: side,
+                height: side,
+            };
+            let bar = progress_rect(icon, scale);
+            assert!(bar.x >= icon.x && bar.x + bar.width <= icon.x + icon.width);
+            assert!(bar.y >= icon.y + icon.height / 2.0, "in the lower half");
+            assert!(bar.y + bar.height <= icon.y + icon.height);
+            assert!(bar.height >= 2.0 && bar.height <= 8.0 * scale);
+            assert!(bar.width > bar.height * 4.0, "reads as a bar");
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires Windows desktop composition"]
+    fn progress_bars_keep_their_visual_follow_the_icon_and_go() -> Result<()> {
+        use muelle_shell::taskband::{Progress, ProgressState};
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let scale = 1.25;
+        let layout = layout(
+            &[ItemKind::Icon, ItemKind::Icon],
+            &Metrics::DEFAULT.scaled(scale),
+        );
+        let contents = [SlotContent::default(); 2];
+        let mut scene = Scene::build(
+            &gfx,
+            &SceneInput {
+                layout: &layout,
+                contents: &contents,
+                theme: Theme::new(Look {
+                    material: crate::appearance::Material::Standard,
+                    light: true,
+                    glass: true,
+                }),
+                scale,
+                frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
+                remove_label: None,
+            },
+        )?;
+        let downloading = Progress {
+            state: ProgressState::Normal,
+            fraction: 0.4,
+        };
+        scene.set_progress(&gfx, [Some(downloading), None].into_iter())?;
+        let visual = scene.progress[0]
+            .as_ref()
+            .map(|bar| bar.visual.clone())
+            .ok_or_else(|| anyhow::anyhow!("missing progress bar"))?;
+        assert!(scene.progress[1].is_none());
+        assert_eq!(
+            scene.progress[0].as_ref().map(|bar| bar
+                .fill
+                .RelativeSizeAdjustment()
+                .map(|size| size.X)
+                .ok()),
+            Some(Some(0.4))
+        );
+        // More done, then paused: the same visual, redrawn.
+        let paused = Progress {
+            state: ProgressState::Paused,
+            fraction: 0.7,
+        };
+        scene.set_progress(&gfx, [Some(paused), None].into_iter())?;
+        let bar = scene.progress[0]
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("progress bar dropped"))?;
+        assert!(bar.visual == visual);
+        assert_eq!(bar.shown, paused);
+        assert_eq!(bar.fill.RelativeSizeAdjustment()?.X, 0.7);
+        // An indeterminate bar is full.
+        let busy = Progress {
+            state: ProgressState::Indeterminate,
+            fraction: 0.7,
+        };
+        scene.set_progress(&gfx, [Some(busy), None].into_iter())?;
+        assert_eq!(
+            scene.progress[0].as_ref().map(|bar| bar
+                .fill
+                .RelativeSizeAdjustment()
+                .map(|size| size.X)
+                .ok()),
+            Some(Some(1.0))
+        );
+        let state = magnify(
+            &layout,
+            24.0 * scale,
+            1.0,
+            &Magnifier {
+                range: 144.0 * scale,
+                max_scale: 1.6,
+            },
+        );
+        scene.apply(&Frame {
+            state: &state,
+            hovered: None,
+            lifts: &[0.0, 0.0],
+            drag: None,
+            target: None,
+            slide: 0.0,
+            snap: true,
+        })?;
+        let icon = state.rects[0];
+        assert!(visual.Size()?.X > 0.0 && visual.Size()?.X < icon.width);
+        assert!(visual.Offset()?.X > icon.x);
+        assert_eq!(visual.Opacity()?, 1.0);
+        scene.set_progress(&gfx, [None, None].into_iter())?;
+        assert!(scene.progress.iter().all(Option::is_none));
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "Requires Windows desktop composition; creates no visible window"]
     fn native_attention_badges_reuse_visuals_follow_drag_and_hide_without_rebuilding() -> Result<()>
     {
@@ -854,6 +1089,8 @@ pub struct Scene {
     /// Each app's notification badge (issue #74): what it shows, its visual
     /// and its width for its height.
     counts: Vec<Option<(Badge, SpriteVisual, f32)>>,
+    /// Each app's progress bar, from its taskbar button.
+    progress: Vec<Option<ProgressBar>>,
     attention_theme: Theme,
     scale: f32,
     indicators: Vec<Option<ShapeVisual>>,
@@ -1008,6 +1245,7 @@ impl Scene {
             attention: (0..layout.slots.len()).map(|_| None).collect(),
             overlays: (0..layout.slots.len()).map(|_| None).collect(),
             counts: (0..layout.slots.len()).map(|_| None).collect(),
+            progress: (0..layout.slots.len()).map(|_| None).collect(),
             attention_theme: theme,
             scale,
             indicators,
@@ -1071,6 +1309,34 @@ impl Scene {
                 visual.SetBrush(&drawn.brush)?;
                 self.content.Children()?.InsertAtTop(&visual)?;
                 *slot = Some((badge, visual, drawn.width / drawn.height));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each slot's progress bar, if any. A bar keeps its visual while it
+    /// shows; only what changed is redrawn.
+    pub fn set_progress(
+        &mut self,
+        gfx: &Gfx,
+        bars: impl Iterator<Item = Option<Progress>>,
+    ) -> Result<()> {
+        for (slot, progress) in self.progress.iter_mut().zip(bars) {
+            match (slot.as_mut(), progress) {
+                (Some(bar), Some(progress)) => bar.show(gfx, progress)?,
+                (None, Some(progress)) => {
+                    let bar = ProgressBar::new(gfx, progress)?;
+                    // Hidden until the next frame places it.
+                    bar.visual.SetOpacity(0.0)?;
+                    self.content.Children()?.InsertAtTop(&bar.visual)?;
+                    *slot = Some(bar);
+                }
+                (Some(_), None) => {
+                    if let Some(bar) = slot.take() {
+                        self.content.Children()?.Remove(&bar.visual)?;
+                    }
+                }
+                (None, None) => {}
             }
         }
         Ok(())
@@ -1217,6 +1483,25 @@ impl Scene {
                     1.0
                 })?;
             }
+            if let Some(Some(bar)) = self.progress.get(index) {
+                bar.place(
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    self.scale,
+                    if dragged.is_some_and(|drag| drag.ghost) {
+                        0.35
+                    } else if dragged.is_some_and(|drag| drag.removing) {
+                        0.55
+                    } else {
+                        1.0
+                    },
+                    snap,
+                )?;
+            }
             if let Some(Some(notice)) = self.attention.get(index) {
                 notice.place(
                     Rect {
@@ -1303,6 +1588,10 @@ impl Scene {
             if let Some(Some((_, count, _))) = index.and_then(|index| self.counts.get(index)) {
                 children.Remove(count)?;
                 children.InsertAtTop(count)?;
+            }
+            if let Some(Some(bar)) = index.and_then(|index| self.progress.get(index)) {
+                children.Remove(&bar.visual)?;
+                children.InsertAtTop(&bar.visual)?;
             }
         }
         self.raised.set(index);

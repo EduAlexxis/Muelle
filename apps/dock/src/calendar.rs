@@ -219,6 +219,7 @@ fn locale(language: Language) -> String {
         Language::Ar => ("ar", "ar-EG"),
         Language::Bn => ("bn", "bn-BD"),
         Language::Pt => ("pt", "pt-BR"),
+        Language::Ru => ("ru", "ru-RU"),
         Language::En | Language::Auto => ("en", "en-US"),
     };
     dates::locale_for(short, fallback)

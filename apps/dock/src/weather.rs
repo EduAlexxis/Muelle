@@ -14,6 +14,12 @@ pub mod popup;
 use crate::gfx::WeatherGlyph;
 use muelle_weather::Condition;
 
+/// Convert once at presentation, after provider normalization and before rounding.
+pub fn degrees(celsius: f32, unit: muelle_config::WeatherTemperatureUnit) -> String {
+    let value = unit.convert_celsius(celsius).round();
+    format!("{:.0}°", if value == 0.0 { 0.0 } else { value })
+}
+
 pub fn glyph(condition: Condition, is_day: Option<bool>) -> WeatherGlyph {
     match condition {
         Condition::Clear if is_day == Some(false) => WeatherGlyph::Moon,

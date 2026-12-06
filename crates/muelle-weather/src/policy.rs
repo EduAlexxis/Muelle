@@ -135,7 +135,7 @@ impl Refresh {
                     (300_u64 << self.failures.min(5).saturating_sub(1)).min(3600),
                 );
                 let delay = match error {
-                    Error::RateLimited { retry_after } => {
+                    Error::RateLimited { retry_after } | Error::Unavailable { retry_after } => {
                         exponential.max(retry_after.min(Duration::from_secs(24 * 3600)))
                     }
                     _ => exponential,

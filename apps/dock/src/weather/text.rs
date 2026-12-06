@@ -18,6 +18,7 @@ pub fn text(language: Language) -> &'static Text {
         Language::Es => &ES,
         Language::Fr => &FR,
         Language::Pt => &PT,
+        Language::Ru => &RU,
         Language::Zh => &ZH,
         Language::Hi => &HI,
         Language::Ar => &AR,
@@ -120,6 +121,30 @@ const PT: Text = Text {
     stale: "Dados anteriores",
     settings: "Localização e clima…",
     disable: "Desativar clima",
+};
+const RU: Text = Text {
+    conditions: [
+        "Ясно",
+        "Переменная облачность",
+        "Пасмурно",
+        "Туман",
+        "Морось",
+        "Дождь",
+        "Ледяной дождь",
+        "Снег",
+        "Ливни",
+        "Гроза",
+        "Погода недоступна",
+    ],
+    title: "Погода",
+    loading: "Загрузка погоды…",
+    location_needed: "Укажите местоположение",
+    unavailable: "Погода недоступна",
+    current_location: "Текущее местоположение",
+    saved_location: "Сохранённое местоположение",
+    stale: "Устаревшие данные",
+    settings: "Местоположение и погода…",
+    disable: "Отключить погоду",
 };
 const ZH: Text = Text {
     conditions: [

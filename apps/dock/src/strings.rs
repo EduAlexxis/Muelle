@@ -14,6 +14,7 @@ mod es;
 mod fr;
 mod hi;
 mod pt;
+mod ru;
 mod zh;
 
 pub struct Strings {
@@ -37,6 +38,7 @@ pub struct Strings {
     pub show_desktop: &'static str,
     pub task_manager: &'static str,
     pub taskbar_settings: &'static str,
+    pub windows_settings: &'static str,
     pub usage_title: &'static str,
     pub usage_refresh: &'static str,
     pub usage_refreshing: &'static str,
@@ -154,6 +156,7 @@ pub fn set_language(language: Language) {
         Language::Ar => UiLanguage::Arabic,
         Language::Bn => UiLanguage::Bengali,
         Language::Pt => UiLanguage::Portuguese,
+        Language::Ru => UiLanguage::Russian,
     };
     let stored = match chosen {
         UiLanguage::Spanish => 1,
@@ -164,6 +167,7 @@ pub fn set_language(language: Language) {
         UiLanguage::Arabic => 6,
         UiLanguage::Bengali => 7,
         UiLanguage::Portuguese => 8,
+        UiLanguage::Russian => 9,
     };
     LANGUAGE.store(stored, Ordering::Relaxed);
 }
@@ -187,6 +191,7 @@ pub fn text() -> &'static Strings {
         6 => &ar::TEXT,
         7 => &bn::TEXT,
         8 => &pt::TEXT,
+        9 => &ru::TEXT,
         _ => &en::TEXT,
     }
 }
@@ -202,6 +207,7 @@ pub fn language() -> Language {
         6 => Language::Ar,
         7 => Language::Bn,
         8 => Language::Pt,
+        9 => Language::Ru,
         _ => Language::En,
     }
 }

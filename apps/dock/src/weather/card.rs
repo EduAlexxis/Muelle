@@ -39,6 +39,7 @@ pub struct Key {
     pub scale: f32,
     pub revision: u64,
     pub language: muelle_config::Language,
+    pub temperature_unit: muelle_config::WeatherTemperatureUnit,
 }
 
 impl Key {
@@ -61,6 +62,7 @@ impl Key {
             && self.scale == other.scale
             && self.revision == other.revision
             && self.language == other.language
+            && self.temperature_unit == other.temperature_unit
     }
 }
 
@@ -101,7 +103,7 @@ impl Card {
         let view = Self { hwnd, target, key };
         view.target.SetRoot(&root)?;
         view.crop(key)?;
-        view.caption(model)?;
+        view.caption(key, model)?;
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -115,8 +117,11 @@ impl Card {
             super::close_tree(&previous);
             self.crop(key)?;
         }
-        if self.key.revision != key.revision || self.key.language != key.language {
-            self.caption(model)?;
+        if self.key.revision != key.revision
+            || self.key.language != key.language
+            || self.key.temperature_unit != key.temperature_unit
+        {
+            self.caption(key, model)?;
         }
         self.reposition(key)
     }
@@ -157,13 +162,20 @@ impl Card {
         ))?;
         Ok(())
     }
-    fn caption(&self, model: &Model) -> Result<()> {
+    fn caption(&self, key: Key, model: &Model) -> Result<()> {
         unsafe {
             SetWindowTextW(
                 self.hwnd,
                 &HSTRING::from(format!(
-                    "{} · {} · {}",
-                    model.degrees, model.title, model.subtitle
+                    "{}{} · {} · {}",
+                    model.degrees.trim_end_matches('°'),
+                    if model.degrees == "—" {
+                        ""
+                    } else {
+                        key.temperature_unit.symbol()
+                    },
+                    model.title,
+                    model.subtitle
                 )),
             )?;
         }
@@ -209,7 +221,7 @@ impl Card {
     }
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
         if let Ok(root) = self.target.Root() {
-            gfx.refresh_backdrops(&root.cast()?)?;
+            gfx.refresh_window_backdrops(self.hwnd, &root.cast()?)?;
         }
         Ok(())
     }
@@ -536,6 +548,7 @@ mod tests {
                                 scale,
                                 revision: 0,
                                 language: muelle_config::Language::Es,
+                                temperature_unit: Default::default(),
                             };
                             let model = Model {
                                 degrees: "-100°".into(),

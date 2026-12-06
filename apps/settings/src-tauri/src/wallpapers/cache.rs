@@ -40,6 +40,22 @@ fn matches(path: &Path, asset: &Wallpaper) -> bool {
     size == asset.bytes && format!("{:x}", digest.finalize()) == asset.sha256
 }
 
+/// Reuse a previously selected original when preparing the persistent Windows
+/// slideshow source. The destination is still verified before it is published.
+pub(super) fn copy_cached(
+    asset: &Wallpaper,
+    root: &Path,
+    output: &mut fs::File,
+) -> Result<bool, String> {
+    let path = root.join(&asset.name);
+    if !matches(&path, asset) {
+        return Ok(false);
+    }
+    let input = fs::File::open(path).map_err(|error| error.to_string())?;
+    copy_body(input, output, asset.bytes)?;
+    Ok(true)
+}
+
 pub(super) fn copy_body(
     reader: impl Read,
     file: &mut fs::File,
@@ -57,7 +73,11 @@ pub(super) fn copy_body(
 pub(super) fn download(asset: &Wallpaper, file: &mut fs::File) -> Result<(), String> {
     // Drop the client/runtime at the end of the request; cached/offline use
     // does not keep HTTP threads or connection pools alive in Settings.
-    let client = reqwest::blocking::Client::builder()
+    download_with(&client()?, asset, file)
+}
+
+pub(super) fn client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
@@ -68,7 +88,14 @@ pub(super) fn download(asset: &Wallpaper, file: &mut fs::File) -> Result<(), Str
             " (wallpapers)"
         ))
         .build()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn download_with(
+    client: &reqwest::blocking::Client,
+    asset: &Wallpaper,
+    file: &mut fs::File,
+) -> Result<(), String> {
     let response = client
         .get(format!("{ORIGIN}/{}", asset.source))
         .send()

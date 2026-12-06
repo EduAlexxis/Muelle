@@ -29,8 +29,12 @@ pub fn configure(recovered: bool) {
     let _ = START.set((recovered, Instant::now()));
 }
 
-fn can_restart(recovered: bool, uptime: Duration) -> bool {
-    !recovered || uptime >= STABLE_FOR
+/// Whether a failed dock may be started again. A dock that is itself a
+/// replacement (`--recovered`) must first have run `stable_for`, so a failure
+/// that comes back right away stops instead of looping. Shared by device-loss
+/// recovery and the guard's hang replacement.
+pub fn can_restart(recovered: bool, uptime: Duration, stable_for: Duration) -> bool {
+    !recovered || uptime >= stable_for
 }
 
 fn device_lost(error: &anyhow::Error) -> bool {
@@ -60,7 +64,7 @@ pub fn graphics_error(error: &anyhow::Error) {
         return;
     }
     muelle_shell::log::line(&format!("dispositivo gráfico perdido: {error:#}"));
-    if can_restart(*recovered, started.elapsed()) {
+    if can_restart(*recovered, started.elapsed(), STABLE_FOR) {
         if let Err(error) = guard::request_restart(std::process::id()) {
             muelle_shell::log::line(&format!("no se pudo pedir recuperación: {error:#}"));
         }
@@ -97,8 +101,8 @@ mod tests {
 
     #[test]
     fn repeated_failure_requires_a_minute_of_stable_uptime() {
-        assert!(can_restart(false, Duration::ZERO));
-        assert!(!can_restart(true, Duration::from_secs(59)));
-        assert!(can_restart(true, Duration::from_secs(60)));
+        assert!(can_restart(false, Duration::ZERO, STABLE_FOR));
+        assert!(!can_restart(true, Duration::from_secs(59), STABLE_FOR));
+        assert!(can_restart(true, Duration::from_secs(60), STABLE_FOR));
     }
 }

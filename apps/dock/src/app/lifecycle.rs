@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, env, sync::atomic::Ordering, thread, time::Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use muelle_core::{attention::Attention, spring::Spring};
 use muelle_shell::{
     appbar::AppBar,
@@ -31,15 +31,15 @@ use windows::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU, VK_TAB},
             WindowsAndMessaging::{
-                CreateWindowExW, DispatchMessageW, EVENT_OBJECT_CLOAKED,
-                EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
-                FindWindowW, GetMessageW, IDC_ARROW, KillTimer, LoadCursorW, MSG, PM_REMOVE,
-                PeekMessageW, PostMessageW, RegisterClassW, RegisterShellHookWindow,
-                RegisterWindowMessageW, SetTimer, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
-                WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_QUIT, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                CreateWindowExW, DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE,
+                EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+                EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_SYSTEM_MOVESIZEEND, FindWindowW, GetMessageW, IDC_ARROW, KillTimer,
+                LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
+                RegisterShellHookWindow, RegisterWindowMessageW, SetTimer, WINDOW_EX_STYLE,
+                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_QUIT, WNDCLASSW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -50,11 +50,11 @@ use crate::{assets::Visuals, drop::DropTarget, gfx::Gfx, strings, thumbnails::Th
 
 use super::{
     APP, APPBAR_CALLBACK, ASSETS_READY, App, BIN_CHANGED, CLOAK_HOOK, CONFIG_CHANGED, DROP_WINDOW,
-    FOREGROUND_HOOK, HOVER_OMEGA, LAST_FRONT, LAUNCH_BOUNCE_LIMIT, LOCATION_HOOK, MAIN_WINDOW,
-    MAX_SNAPSHOTS, MINIMIZE_HOOK, MOVESIZE_HOOK, Outside, PINS_CHANGED, PreviewOrder, SHELL_HOOK,
-    SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_MAX_ATTEMPTS,
-    TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, UPDATE_AFTER_START, UPDATE_EVERY,
-    UPDATE_RETRY, UPDATE_TIMER, WINDOW_CLASS,
+    FOREGROUND_HOOK, GUARD_READY_WAIT, HOVER_OMEGA, LAST_FRONT, LAUNCH_BOUNCE_LIMIT, LOCATION_HOOK,
+    MAIN_WINDOW, MAX_SNAPSHOTS, MENU_BAR_START, MINIMIZE_HOOK, MOVESIZE_HOOK, Outside,
+    PINS_CHANGED, PreviewOrder, SHELL_HOOK, SHOW_HOOK, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED,
+    TASKBAR_DELAY_MS, TASKBAR_MAX_ATTEMPTS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER,
+    UPDATE_AFTER_START, UPDATE_EVERY, UPDATE_RETRY, UPDATE_TIMER, WINDOW_CLASS,
     events::{on_win_event, wndproc},
     feedback::query_bin_in_background,
     millis,
@@ -149,10 +149,14 @@ pub(super) fn message_loop() {
 pub fn run() -> Result<()> {
     let startup = Instant::now();
     muelle_shell::log::line(concat!("inicio, versión ", env!("CARGO_PKG_VERSION")));
+    // Coarse, asynchronous checkpoints run only at startup. Native failures
+    // need a last-known phase; Rust error handling cannot catch an access violation.
+    muelle_shell::log::line("inicio: gráficos y compositor");
     let gfx = Gfx::new()?.with_error_handler(crate::recovery::graphics_error);
+    muelle_shell::log::line("inicio: ventanas y destino de composición");
     // SAFETY: The thread is already a single-threaded COM apartment (see
     // `main`); OLE adds drag and drop on top of it and is released at the end.
-    unsafe { OleInitialize(None)? };
+    unsafe { OleInitialize(None).context("inicio: inicializar OLE")? };
 
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -201,6 +205,7 @@ pub fn run() -> Result<()> {
             .cast::<ICompositorDesktopInterop>()?
             .CreateDesktopWindowTarget(visual, true)?;
 
+        muelle_shell::log::line("inicio: configuración y servicios de Windows");
         muelle_config::migrate_legacy_folder();
         let config = load_config();
         strings::set_language(config.language);
@@ -209,6 +214,17 @@ pub fn run() -> Result<()> {
         let roster = roster_from(&config);
         let auto_hide = config.auto_hide;
         let slide_omega = config.dock_auto_hide_speed.omega();
+        // Resolve before the first composition, so a fixed secondary display
+        // never flashes the Dock on the primary during startup.
+        let dock_display = config
+            .dock_monitor
+            .as_deref()
+            .and_then(|id| {
+                let displays = muelle_shell::system::displays::connected();
+                muelle_shell::system::displays::selected(&displays, id)
+                    .or_else(muelle_shell::system::primary_monitor)
+            })
+            .map(|monitor| monitor.screen);
         let mut app = App {
             visual,
             input,
@@ -220,10 +236,12 @@ pub fn run() -> Result<()> {
             taskbar_attempts: 0,
             fullscreen: false,
             smart_hidden: false,
+            peek_until: None,
             moving_since: None,
             roster,
             tracker: WindowTracker::default(),
             windows: Vec::new(),
+            display_apps: crate::app::display_apps::DisplayApps::default(),
             preview_order: PreviewOrder::default(),
             last_rects: HashMap::new(),
             entries: Vec::new(),
@@ -265,12 +283,15 @@ pub fn run() -> Result<()> {
             flights: Vec::new(),
             snapshots: Vec::new(),
             menubar: None,
+            dock_mirrors: Vec::new(),
             edge_watch: None,
-            dock_display: None,
+            dock_display,
+            followed_display: None,
             names: HashMap::new(),
             calmed: Vec::new(),
             started: false,
             stage: None,
+            backdrop_startup: super::backdrops::StartupRecovery::default(),
             hovering: false,
             hovered: None,
             preview_candidate: None,
@@ -307,31 +328,42 @@ pub fn run() -> Result<()> {
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
         // Apps uninstalled while Muelle was closed leave the dock.
+        muelle_shell::log::line("inicio: aplicaciones y anclajes");
         if app.prune_missing_apps() {
             save_settings(&app.roster, &app.config);
         }
         // Pins and unpins made on the Windows taskbar while Muelle was closed.
-        if let Err(error) = app.sync_taskbar_pins() {
+        // Already pruned just above: resolving every pin again is slow at sign-in.
+        if let Err(error) = app.apply_taskbar_pins(false) {
             eprintln!("muelle: apps fijadas de la barra de Windows: {error:#}");
         }
-        app.sync()?;
+        muelle_shell::log::line("inicio: composición inicial del Dock");
+        app.sync().context("inicio: componer el Dock")?;
         // `sync` recomposes only when the list changes; run it unconditionally at startup.
         if app.stage.is_none() {
             app.refresh()?;
         }
-        // After the dock: creating the bar and reserving its strip take
-        // 60-130 ms, which the dock no longer waits for.
-        app.apply_menu_bar_setting();
-        app.sync_tray_host();
-        // Otherwise the bar shows no app name until the user switches windows.
-        if let Err(error) = app.update_menu_bar_app() {
-            eprintln!("muelle: barra superior: {error:#}");
+        // Hide the Windows taskbar as soon as the dock exists, in the
+        // background: it is a synchronous Explorer call (50-500 ms, longer
+        // while Explorer itself starts at sign-in).
+        app.request_taskbar(false)
+            .context("inicio: ocultar la barra de Windows")?;
+        // The menu bar waits until the dock's first frame is on screen. It
+        // takes ~150 ms warm, but 2-5 s at sign-in while Explorer starts (its
+        // strip is reserved through Explorer), and composition cannot show
+        // anything until the message loop runs. See `start_menu_bar`.
+        if let Err(error) = app.on_commit(MENU_BAR_START) {
+            muelle_shell::log::line(&format!("inicio: primer fotograma del Dock: {error:#}"));
+            app.start_menu_bar()?;
         }
 
         // The shell notifies this window when a window is created, closed,
         // activated, or requests attention.
+        muelle_shell::log::line("inicio: eventos y arrastrar/soltar");
         let _ = SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
-        RegisterShellHookWindow(input).ok()?;
+        RegisterShellHookWindow(input)
+            .ok()
+            .context("inicio: registrar eventos del shell")?;
         // Delivered through this thread's message loop; no code runs in other processes.
         let minimize_hook = SetWinEventHook(
             EVENT_SYSTEM_MINIMIZESTART,
@@ -387,11 +419,26 @@ pub fn run() -> Result<()> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         MOVESIZE_HOOK.store(movesize_hook.0 as isize, Ordering::Relaxed);
+        // The hidden-icons flyout as soon as Windows creates or shows it,
+        // before it draws at the bottom of the screen (see
+        // `launcher::follow_hidden_icons`). The range includes
+        // EVENT_OBJECT_DESTROY, which `on_win_event` ignores.
+        let show_hook = SetWinEventHook(
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(on_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        SHOW_HOOK.store(show_hook.0 as isize, Ordering::Relaxed);
         LAST_FRONT.store(tracker::foreground_window(), Ordering::Relaxed);
         let target: IDropTarget = DropTarget.into();
-        RegisterDragDrop(input, &target)?;
+        RegisterDragDrop(input, &target).context("inicio: registrar arrastrar/soltar")?;
         DROP_WINDOW.store(input.0 as isize, Ordering::Relaxed);
 
+        app.schedule_backdrop_recovery();
         app.schedule_update();
         crate::search_worker::launch(app.config.search.enabled);
         app.sync_break_timer();
@@ -403,12 +450,7 @@ pub fn run() -> Result<()> {
         APP.set(Some(app));
     }
 
-    // Hiding the taskbar is a synchronous Explorer call that takes 50–500 ms
-    // depending on load. Run it off the UI thread after the dock is visible.
     query_bin_in_background();
-    with_app("ocultar la barra de Windows", |app| {
-        app.request_taskbar(false)
-    });
 
     muelle_shell::log::line(&format!(
         "interfaz inicializada en {} ms desde app::run; comienza el bucle de mensajes",
@@ -428,6 +470,7 @@ pub fn run() -> Result<()> {
             &FOREGROUND_HOOK,
             &LOCATION_HOOK,
             &MOVESIZE_HOOK,
+            &SHOW_HOOK,
         ] {
             let _ = UnhookWinEvent(HWINEVENTHOOK(hook.load(Ordering::Relaxed) as *mut _));
         }
@@ -542,6 +585,7 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.amount.step(dt);
         self.slide.step(dt);
+        self.step_dock_mirrors(dt);
         self.last_frame = now;
         if self
             .moving_since
@@ -559,6 +603,30 @@ impl App {
         Ok(restore.map(|hwnd| Outside::Activate(vec![hwnd])))
     }
 
+    /// Startup's last step, once the dock's first frame is on screen: the
+    /// menu bar, which talks to Explorer and can wait on it at sign-in.
+    pub(super) fn start_menu_bar(&mut self) -> Result<()> {
+        let started = Instant::now();
+        self.apply_menu_bar_setting();
+        self.sync_tray_host();
+        // Otherwise the bar shows no app name until the user switches windows.
+        if let Err(error) = self.update_menu_bar_app() {
+            eprintln!("muelle: barra superior: {error:#}");
+        }
+        // Otherwise no bar is dimmed until the user switches windows.
+        if self.config.menu_bar_dim_inactive {
+            self.follow_focus();
+            if let Err(error) = self.update_fullscreen() {
+                eprintln!("muelle: atenuar la barra de otras pantallas: {error:#}");
+            }
+        }
+        muelle_shell::log::line(&format!(
+            "inicio: barra superior lista en {} ms, tras el primer fotograma del Dock",
+            started.elapsed().as_millis()
+        ));
+        Ok(())
+    }
+
     /// Explorer can block on taking over the taskbar, especially after it
     /// restarts. Coalesce notifications while the worker owns that request.
     pub(super) fn request_taskbar(&mut self, rebuild: bool) -> Result<()> {
@@ -570,7 +638,9 @@ impl App {
         self.taskbar_attempts = self.taskbar_attempts.saturating_add(1);
         self.taskbar_worker = Some(thread::Builder::new().name("muelle-taskbar".into()).spawn(
             move || {
-                let hidden = taskbar::take_over();
+                // Only with the guard watching, which gives the taskbar back
+                // if the dock dies. At sign-in it may still be starting.
+                let hidden = crate::guard::wait_ready(GUARD_READY_WAIT) && taskbar::take_over();
                 // SAFETY: Only a message with scalar data is sent to our UI.
                 unsafe {
                     let _ = PostMessageW(
@@ -628,5 +698,6 @@ impl App {
             || !self.bounces.is_empty()
             || !self.flights.is_empty()
             || self.moving_since.is_some()
+            || self.dock_mirrors_animating()
     }
 }

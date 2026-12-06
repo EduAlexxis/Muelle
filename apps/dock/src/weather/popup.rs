@@ -46,6 +46,7 @@ pub struct Context {
     pub scale: f32,
     pub look: Look,
     pub language: Language,
+    pub temperature_unit: muelle_config::WeatherTemperatureUnit,
     pub revision: u64,
     pub hour: i64,
     pub has_data: bool,
@@ -56,6 +57,7 @@ impl Context {
             && self.scale == other.scale
             && self.look == other.look
             && self.language == other.language
+            && self.temperature_unit == other.temperature_unit
             && self.revision == other.revision
             && self.hour == other.hour
             && self.has_data == other.has_data
@@ -209,12 +211,11 @@ impl Popup {
                 let current = self
                     .days
                     .iter()
-                    .position(|t| Some(*t) == self.selection.day)
-                    .unwrap_or(0);
+                    .position(|t| Some(*t) == self.selection.day);
                 let next = if event == NEXT_DAY {
-                    (current + 1).min(self.days.len().saturating_sub(1))
+                    current.map_or(0, |i| (i + 1).min(self.days.len().saturating_sub(1)))
                 } else {
-                    current.saturating_sub(1)
+                    current.unwrap_or(0).saturating_sub(1)
                 };
                 Some(Hit::Day(next))
             }
@@ -257,7 +258,7 @@ impl Popup {
         (next != self.selection).then_some(Action::Select(next))
     }
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
-        gfx.refresh_backdrops(&self.view.root)?;
+        gfx.refresh_window_backdrops(self.hwnd, &self.view.root)?;
         Ok(())
     }
 }
@@ -489,6 +490,7 @@ mod tests {
                                 glass,
                             },
                             language: Language::Es,
+                            temperature_unit: Default::default(),
                             revision: 1,
                             hour: 0,
                             has_data: true,

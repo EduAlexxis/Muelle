@@ -48,6 +48,18 @@ fn smart_covered(app_overlap: Option<bool>, desktop: bool, was_hidden: bool) -> 
     }
 }
 
+/// Whether the app in front, showing `front` of itself, keeps the `dock` on
+/// `display` away: when it reaches into it, or when it is on another
+/// display. Working there, the dock left here would only be in the way; it
+/// comes to that display from its edge, like the automatically hidden dock.
+fn app_overlap(display: RECT, dock: RECT, front: Option<RECT>) -> Option<bool> {
+    match front {
+        Some(rect) if !rects_overlap(display, rect) => Some(true),
+        Some(rect) => Some(rects_overlap(dock, rect)),
+        None => Some(false),
+    }
+}
+
 /// The display the dock was brought to, if it is still connected exactly as
 /// it was. Unplugged, turned off by Windows+P ("PC screen only") or moved in
 /// the arrangement, it is forgotten: the dock goes back to the primary display
@@ -55,6 +67,12 @@ fn smart_covered(app_overlap: Option<bool>, desktop: bool, was_hidden: bool) -> 
 /// place, when displays change.
 pub(super) fn remembered_display(remembered: Option<RECT>, monitors: &[RECT]) -> Option<RECT> {
     remembered.filter(|screen| monitors.contains(screen))
+}
+
+/// Whether the menu bar on `display` is dimmed: the bar of a display other
+/// than the one in use (`followed`), as on macOS.
+fn menu_bar_dimmed_on(followed: Option<RECT>, display: RECT) -> bool {
+    followed.is_some_and(|followed| followed != display)
 }
 
 pub(super) fn rects_overlap(a: RECT, b: RECT) -> bool {
@@ -73,6 +91,24 @@ impl App {
         // One decision for timer, settings and overlap changes. Automatic
         // hiding wins; intelligent hiding matters only in its absence.
         let hidden = self.config.auto_hide || (self.config.smart_hide && self.smart_hidden);
+        if hidden && let Some(until) = self.peek_until {
+            // Out for an app asking for attention: hide once its bounce is
+            // over. Other paths can re-arm the timer sooner; it waits again.
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                // SAFETY: Existing hide timer on the dock input window.
+                unsafe {
+                    SetTimer(
+                        Some(self.input),
+                        HIDE_TIMER,
+                        millis(left) + HIDE_DELAY_MS,
+                        None,
+                    );
+                }
+                return Ok(());
+            }
+            self.peek_until = None;
+        }
         if hidden
             && (self.mascot.is_some()
                 || self.weather_holds_open()
@@ -101,6 +137,31 @@ impl App {
         self.slide.target = target;
         self.last_frame = Instant::now();
         self.place_windows()
+    }
+
+    /// Brings a hidden dock out for `seconds`, while an app's icon bounces
+    /// for attention, then lets it hide again. Not over a full-screen app or
+    /// during Alt+Tab, and only on its own display: it does not move.
+    pub(super) fn peek_for_attention(&mut self, seconds: f32) -> Result<()> {
+        let shows = self.slide.target == 0.0;
+        if !self.config.hides_automatically() || shows || self.fullscreen || self.switching {
+            return Ok(());
+        }
+        let peek = std::time::Duration::from_secs_f32(seconds);
+        self.peek_until = Some(Instant::now() + peek);
+        self.slide.target = 0.0;
+        self.last_frame = Instant::now();
+        // SAFETY: Existing hide timer on the dock input window.
+        unsafe {
+            SetTimer(
+                Some(self.input),
+                HIDE_TIMER,
+                millis(peek) + HIDE_DELAY_MS,
+                None,
+            );
+        }
+        self.place_windows()?;
+        self.render()
     }
 
     /// The screen edge chosen in Settings.
@@ -141,7 +202,7 @@ impl App {
 
     pub(super) fn dock_monitor(&self) -> Option<Monitor> {
         self.dock_display
-            .filter(|_| self.config.hides_automatically())
+            .filter(|_| self.config.hides_automatically() || self.config.dock_monitor.is_some())
             .and_then(|screen| {
                 monitor_at(POINT {
                     x: screen.left + (screen.right - screen.left) / 2,
@@ -156,10 +217,18 @@ impl App {
     /// Runs after a settings change and after the displays change (Windows+P,
     /// a monitor plugged in or out, a new arrangement).
     pub(super) fn apply_edge_settings(&mut self) {
+        if let Some(id) = &self.config.dock_monitor {
+            let displays = muelle_shell::system::displays::connected();
+            self.dock_display = muelle_shell::system::displays::selected(&displays, id)
+                .or_else(primary_monitor)
+                .map(|monitor| monitor.screen);
+        }
         self.configure_edge_watcher(monitor_rects());
     }
 
     fn configure_edge_watcher(&mut self, monitors: Vec<RECT>) {
+        // A display that is gone is no longer the one in use.
+        self.followed_display = remembered_display(self.followed_display, &monitors);
         let remembered = remembered_display(self.dock_display, &monitors);
         if remembered != self.dock_display {
             muelle_shell::log::line(&format!(
@@ -167,9 +236,17 @@ impl App {
                 monitors.len()
             ));
         }
-        self.dock_display = remembered.filter(|_| self.config.hides_automatically());
-        let screens = if self.config.hides_automatically() {
+        self.dock_display = remembered
+            .filter(|_| self.config.hides_automatically() || self.config.dock_monitor.is_some());
+        let screens = if self.config.hides_automatically() && !self.config.dock_all_displays {
             monitors
+                .into_iter()
+                .filter(|screen| {
+                    self.config.dock_monitor.is_none() || Some(*screen) == self.dock_display
+                })
+                .collect()
+        } else if self.config.hides_automatically() {
+            primary_monitor().map_or_else(Vec::new, |m| vec![m.screen])
         } else {
             Vec::new()
         };
@@ -247,6 +324,9 @@ impl App {
                 if let Some(bar) = self.menubar.as_mut().and_then(|bar| bar.bar_mut(id)) {
                     bar.edge_rested(&self.gfx, point)?;
                 }
+                if let Some(bar) = &mut self.menubar {
+                    bar.sync_music_meter();
+                }
             }
             Reveal::Ready(EdgeTarget::Dock(screen)) => self.reveal_dock(point, screen)?,
             Reveal::Idle => self.edge_changed()?,
@@ -260,7 +340,9 @@ impl App {
             .into_iter()
             .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 });
         // Why the dock stays away, if it does.
-        let refused = if !self.config.hides_automatically() {
+        let refused = if self.config.dock_monitor.is_some() && self.dock_display != Some(screen) {
+            Some("pantalla no seleccionada")
+        } else if !self.config.hides_automatically() {
             Some("no se oculta")
         } else if self.hovering {
             Some("puntero sobre el dock")
@@ -301,8 +383,11 @@ impl App {
             .as_ref()
             .is_none_or(|stage| stage.key.screen != screen);
         if switched {
+            // Everything tied to the display it leaves. Windows tells the
+            // dock of the new scale during the move, while it is busy here.
             self.close_preview();
             self.stop_mascot();
+            self.weather_environment_changed(true);
             self.dock_display = Some(screen);
             muelle_shell::log::line(&format!(
                 "el dock pasa a la pantalla {},{} {}x{}",
@@ -326,6 +411,8 @@ impl App {
                 self.set_moving(false);
                 return Err(error);
             }
+            // Intelligent hiding now judges the app in front from here.
+            self.update_smart_hiding()?;
         }
         if self
             .stage
@@ -343,6 +430,34 @@ impl App {
         }
         self.place_windows()?;
         self.render()
+    }
+
+    /// The display of the window in front, when it is one of the user's.
+    fn focused_display(&self) -> Option<RECT> {
+        let front = tracker::foreground_window();
+        self.windows
+            .iter()
+            .any(|window| window.hwnd == front)
+            .then(|| tracker::visible_rect(front))
+            .flatten()
+            .and_then(|rect| {
+                monitor_at(POINT {
+                    x: rect.left + (rect.right - rect.left) / 2,
+                    y: rect.top + (rect.bottom - rect.top) / 2,
+                })
+            })
+            .map(|monitor| monitor.screen)
+    }
+
+    /// With "dim the menu bar on other displays": notes the display of the
+    /// window in front; `update_fullscreen` dims the bars of the others. The
+    /// desktop or a tool window in front keeps the last one.
+    pub(super) fn follow_focus(&mut self) {
+        self.followed_display = if self.config.menu_bar_dim_inactive {
+            self.focused_display().or(self.followed_display)
+        } else {
+            None
+        };
     }
 
     /// Keeps the dock's window out of view, or shows it again. Cloaking
@@ -366,7 +481,7 @@ impl App {
 
     /// Posts `message` to the dock once the compositor has taken everything
     /// changed so far.
-    fn on_commit(&self, message: u32) -> Result<()> {
+    pub(super) fn on_commit(&self, message: u32) -> Result<()> {
         let input = self.input.0 as isize;
         self.gfx.compositor.RequestCommitAsync()?.SetCompleted(
             &AsyncActionCompletedHandler::new(move |_, _| {
@@ -388,25 +503,20 @@ impl App {
             && self.config.smart_hide
             && self.stage.as_ref().is_some_and(|stage| {
                 let front = tracker::foreground_window();
-                let app_overlap =
-                    self.windows
-                        .iter()
-                        .any(|window| window.hwnd == front)
-                        .then(|| {
-                            // What shows of it: its invisible resize borders
-                            // reaching into the dock must not hide it.
-                            tracker::visible_rect(front).is_some_and(|rect| {
-                                rects_overlap(
-                                    stage.screen_rect(Rect {
-                                        x: 0.0,
-                                        y: 0.0,
-                                        width: stage.layout.width,
-                                        height: stage.layout.height,
-                                    }),
-                                    rect,
-                                )
-                            })
-                        });
+                let dock = stage.screen_rect(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: stage.layout.width,
+                    height: stage.layout.height,
+                });
+                // What shows of it: its invisible resize borders reaching
+                // into the dock must not hide it.
+                let app_overlap = self
+                    .windows
+                    .iter()
+                    .any(|window| window.hwnd == front)
+                    .then(|| app_overlap(stage.key.screen, dock, tracker::visible_rect(front)))
+                    .flatten();
                 smart_covered(
                     app_overlap,
                     tracker::is_wallpaper(HWND(front as *mut _)),
@@ -422,6 +532,10 @@ impl App {
     }
 
     pub(super) fn update_fullscreen(&mut self) -> Result<()> {
+        if self.flush_display_apps() {
+            self.refresh()?;
+            self.sync_preview()?;
+        }
         // The window in front is where the user works: note where it is now.
         let front = tracker::foreground_window();
         if self.windows.iter().any(|window| window.hwnd == front) {
@@ -431,7 +545,7 @@ impl App {
             return Ok(());
         };
         let bar_fullscreen = tracker::foreground_is_fullscreen(monitor.screen);
-        let mut mirror_fullscreen = false;
+        let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
         let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
             if dock.screen == monitor.screen {
                 bar_fullscreen
@@ -440,8 +554,15 @@ impl App {
             }
         });
         if let Some(bar) = &mut self.menubar {
+            // A lone bar has no other display's bar to tell it from.
+            let followed = self
+                .followed_display
+                .filter(|_| bar.mirrors_mut().next().is_some());
             // An auxiliary bar failure must not strand a hidden dock.
-            if let Err(error) = bar.set_visible(!bar_fullscreen) {
+            if let Err(error) = bar
+                .set_dimmed(menu_bar_dimmed_on(followed, monitor.screen))
+                .and_then(|()| bar.set_visible(!bar_fullscreen))
+            {
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("visibilidad de la barra superior: {error:#}"));
             }
@@ -467,16 +588,20 @@ impl App {
             for (display, mirror) in bar.mirrors_mut() {
                 let full = tracker::foreground_is_fullscreen(display);
                 mirror_fullscreen |= full;
-                let result = mirror.set_visible(!full).and_then(|()| {
-                    mirror.set_covered(
-                        &self.gfx,
-                        front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
-                    )
-                });
+                let result = mirror
+                    .set_dimmed(menu_bar_dimmed_on(followed, display))
+                    .and_then(|()| mirror.set_visible(!full))
+                    .and_then(|()| {
+                        mirror.set_covered(
+                            &self.gfx,
+                            front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
+                        )
+                    });
                 if let Err(error) = result {
                     muelle_shell::log::line(&format!("barra superior en otra pantalla: {error:#}"));
                 }
             }
+            bar.sync_music_meter();
         }
         // Windows sometimes omits the shell event when a full-screen app
         // closes or switches desktops. Poll only while our UI is hidden.

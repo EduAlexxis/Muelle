@@ -101,7 +101,10 @@ impl App {
         self.show_stand_ins(&[hwnd]);
         self.minimized.push(hwnd);
         self.sync_thumbnails();
-        self.refresh()?;
+        // The dock alone: a minimize changes nothing on the menu bar (its
+        // app name follows the foreground change), and redrawing the bar
+        // here held the genie on its stand-in (issue #120).
+        self.refresh_dock()?;
         self.aim_flights();
         Ok(())
     }
@@ -254,9 +257,12 @@ impl App {
                 hwnd,
                 from,
                 frame,
-                screen,
+                FlightPlacement {
+                    screen,
+                    edge: self.position(),
+                    behind: Some(self.visual),
+                },
                 self.config.genie_speed.seconds(),
-                self.position(),
             ) {
                 self.flights.push(flight);
                 self.last_frame = Instant::now();
@@ -285,6 +291,7 @@ impl App {
             return Ok(());
         }
         self.switching = true;
+        self.sync_companion();
         self.close_preview();
         self.close_group_view();
         self.flights.clear();
@@ -299,6 +306,9 @@ impl App {
             self.last_frame = Instant::now();
             self.place_windows()?;
             self.render()?;
+        } else {
+            // An always-visible Dock may not redraw when the switcher opens.
+            self.sync_weather();
         }
         if let Err(error) = self.start_following() {
             eprintln!("muelle: Alt+Tab: {error:#}");
@@ -320,8 +330,22 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.input), SWITCHER_TIMER);
         }
-        self.stop_following()?;
-        self.hide_if_unused()
+        let result = self
+            .stop_following()
+            .and_then(|()| {
+                // Alt+Tab may end on a window of another display.
+                if self.config.menu_bar_dim_inactive {
+                    self.follow_focus();
+                    self.update_fullscreen()?;
+                }
+                Ok(())
+            })
+            .and_then(|()| self.hide_if_unused());
+        // No followed selection means stop_following can skip rendering.
+        // Resume retained clocks even if another surface failed to update.
+        self.sync_weather();
+        self.sync_companion();
+        result
     }
 
     /// Starts following the switcher's selection, when it can be known:
@@ -499,23 +523,14 @@ impl App {
     }
 
     pub(super) fn windows_of(&self, id: &str) -> Vec<isize> {
-        self.windows
-            .iter()
-            .filter(|window| window.app_id == id)
-            .map(|window| window.hwnd)
-            .collect()
+        self.windows_of_on(id, self.app_display())
     }
 
     /// Refreshes open windows and recomposes the dock if anything changed.
     pub(super) fn sync(&mut self) -> Result<()> {
         let attention_changed = self.read_windows();
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|view| !view.matches(&self.windows_of(&view.app_id)))
-        {
-            self.close_preview();
-        }
+        let displays_changed = self.sync_display_apps();
+        self.sync_preview()?;
         let windows = &self.windows;
         self.last_rects
             .retain(|hwnd, _| windows.iter().any(|window| window.hwnd == *hwnd));
@@ -582,7 +597,7 @@ impl App {
         let minimized = &self.minimized;
         self.snapshots.retain(|(hwnd, _)| minimized.contains(hwnd));
 
-        if changed || self.minimized != minimized_before {
+        if changed || displays_changed || self.minimized != minimized_before {
             self.refresh()?;
         }
         let newly_minimized: Vec<isize> = self
@@ -619,6 +634,7 @@ impl App {
         let attention_changed = self.read_windows();
         #[cfg(feature = "recover-browser-z-order")]
         tracker::recover_browser_z_order(&self.windows, foreground);
+        self.follow_focus();
         self.update_fullscreen()?;
         if attention_changed {
             self.sync_badge_visuals()?;

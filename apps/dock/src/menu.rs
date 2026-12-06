@@ -1029,15 +1029,6 @@ pub(crate) fn draw_popup_background(
     Ok(())
 }
 
-pub(crate) fn popup_tint(dark: bool, glass: bool) -> Color {
-    match (dark, glass) {
-        (true, true) => rgba(38, 38, 40, 175),
-        (false, true) => rgba(246, 246, 248, 215),
-        (true, false) => rgba(44, 44, 46, 255),
-        (false, false) => rgba(240, 240, 242, 255),
-    }
-}
-
 unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_ACTIVATE if (w.0 & 0xFFFF) as u32 == WA_INACTIVE => {
@@ -1322,13 +1313,17 @@ mod tests {
                         assert_eq!(backdrops, usize::from(glass));
                         assert_eq!(
                             gradients,
-                            1 + usize::from(material == Material::LiquidGlass && glass)
+                            2 * usize::from(material == Material::LiquidGlass && glass)
                         );
                         assert_eq!(colors.len(), 1);
                         assert_eq!(colors[0].A == 255, !glass);
-                        if material == Material::Standard {
-                            assert_eq!(colors[0], popup_tint(!light, glass));
-                        }
+                        let expected = Theme::for_popup_look(look)
+                            .fills(&gfx)?
+                            .into_iter()
+                            .find_map(|brush| brush.cast::<CompositionColorBrush>().ok())
+                            .ok_or_else(|| anyhow::anyhow!("missing shared panel tint"))?
+                            .Color()?;
+                        assert_eq!(colors[0], expected);
                     }
                 }
             }

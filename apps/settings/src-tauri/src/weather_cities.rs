@@ -33,6 +33,8 @@ struct Place {
     admin1: String,
     #[serde(default)]
     country: String,
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 fn query_valid(query: &str) -> bool {
@@ -53,11 +55,18 @@ fn parse(bytes: &[u8]) -> Result<Vec<WeatherCity>, String> {
                 parts.push(part);
             }
         }
-        let Some(city) =
+        let Some(mut city) =
             WeatherCity::from_degrees(parts.join(", "), place.latitude, place.longitude)
         else {
             continue;
         };
+        city.timezone = place.timezone.filter(|zone| {
+            zone.len() <= 100
+                && !zone.is_empty()
+                && zone
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))
+        });
         if !cities.contains(&city) {
             cities.push(city);
         }
@@ -67,7 +76,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<WeatherCity>, String> {
 
 fn search(query: &str, language: &str) -> Result<Vec<WeatherCity>, String> {
     let language = match language {
-        "es" | "fr" | "pt" | "zh" | "hi" | "ar" | "bn" => language,
+        "es" | "fr" | "pt" | "ru" | "zh" | "hi" | "ar" | "bn" => language,
         _ => "en",
     };
     let client = reqwest::blocking::Client::builder()
@@ -135,10 +144,11 @@ mod tests {
         assert!(!query_valid("ab\n"));
         assert!(!query_valid(&"a".repeat(101)));
         assert!(query_valid("Lima, PE"));
-        let cities = parse(br#"{"results":[{"name":"Lima","admin1":"Lima","country":"Peru","latitude":-12.046,"longitude":-77.043},{"name":"Bad","latitude":91,"longitude":0},{"name":"","latitude":1,"longitude":1},{"name":"Lima","admin1":"Lima","country":"Peru","latitude":-12.046,"longitude":-77.043}]}"#)?;
+        let cities = parse(br#"{"results":[{"name":"Lima","admin1":"Lima","country":"Peru","latitude":-12.046,"longitude":-77.043,"timezone":"America/Lima"},{"name":"Bad","latitude":91,"longitude":0},{"name":"","latitude":1,"longitude":1},{"name":"Lima","admin1":"Lima","country":"Peru","latitude":-12.046,"longitude":-77.043,"timezone":"America/Lima"}]}"#)?;
         assert_eq!(cities.len(), 1);
         assert_eq!(cities[0].label, "Lima, Peru");
         assert_eq!(cities[0].latitude_e2, -1205);
+        assert_eq!(cities[0].timezone.as_deref(), Some("America/Lima"));
         assert!(parse(br#"{}"#)?.is_empty());
         assert!(parse(b"not json").is_err());
         let flag = Arc::new(AtomicBool::new(true));

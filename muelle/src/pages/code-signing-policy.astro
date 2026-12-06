@@ -12,18 +12,19 @@ const roles = [
 <PolicyPage
   title="Code signing policy"
   description="Muelle's signing process, its current status, who approves signing requests, and what a signature does and does not guarantee."
-  updated="November 16, 2026"
+  updated="November 28, 2026"
 >
   <p>
-    The latest published release, v0.1.8, is not Authenticode-signed: its GitHub Actions run skipped the SignPath
-    steps. Until a release's signing steps complete, Windows may show a SmartScreen warning and will not display
-    SignPath Foundation as its publisher. The <code>.sig</code> file attached to a release is for Muelle's updater;
-    it is not an Authenticode signature.
+    Test signing has completed for Muelle's application binaries and installer. Production signing has been
+    requested and still requires SignPath's review and production certificate activation. Completed test-signing
+    requests do not make a public release production-signed. Check the digital signature of the specific installer
+    you download; the updater's <code>.sig</code> file is a separate signature.
   </p>
   <p>
     {signingCredit} Muelle has prepared a release workflow integration with the{" "}
     <a href="https://signpath.org" target="_blank" rel="noopener noreferrer">SignPath Foundation</a> program for open
-    source projects. A release is signed only when the workflow's SignPath steps run and finish successfully.
+    source projects. Public signed releases require the production signing policy, manual approval and successful
+    signature verification. Test artifacts are kept separate from releases and updater metadata.
   </p>
 
   <h2>What gets signed when SignPath is enabled</h2>
@@ -36,7 +37,7 @@ const roles = [
       <a href={site.repository} target="_blank" rel="noopener noreferrer">{site.repository.replace("https://", "")}</a>.
     </li>
     <li>Nothing built on a personal computer, and no third-party program is signed under this certificate.</li>
-    <li>Every signed file is named Muelle and carries the version of the release it belongs to.</li>
+    <li>The artifact configurations require product name Muelle and the same product version for all three executables.</li>
   </ul>
 
   <h2>Team roles</h2>
@@ -66,11 +67,10 @@ const roles = [
 
   <h2>Privacy</h2>
   <p>
-    This program will not transfer any information to other networked systems unless specifically
-    requested by the user or the person installing or operating it. The exceptions are the update check
-    and the optional AI usage island for Claude Code, Codex, OpenCode Go, Gemini CLI,
-    or Antigravity. They are described in the <a href="/privacy">privacy policy</a> and can be turned off in
-    Settings.
+    Muelle has no analytics or telemetry service. Optional network features include update checks, AI provider
+    usage and weather; selecting a wallpaper or enabling gallery rotation also downloads the needed images. Services, transmitted data and
+    controls are described in the <a href="/privacy">privacy policy</a>. The installer shows a privacy notice and
+    offers to disable automatic update checks and AI usage on a fresh installation. Existing preferences are preserved.
   </p>
 
   <h2>Report a problem</h2>

@@ -37,6 +37,10 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-TaskbarRestore.ps1
 
+      - name: Check installer privacy choices without touching user settings
+        shell: pwsh
+        run: ./scripts/Test-InstallerPrivacy.ps1
+
       # The settings app embeds its built front end at compile time.
       - name: Build settings UI
         working-directory: apps/settings

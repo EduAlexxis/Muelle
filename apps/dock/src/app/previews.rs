@@ -52,16 +52,30 @@ impl App {
             .preview
             .as_ref()
             .is_some_and(|picker| target.is_none_or(|id| id == picker.app_id))
-            || target == self.preview_candidate.as_deref() && self.preview.is_none()
         {
+            self.cancel_preview_dwell();
+            return;
+        }
+        if target == self.preview_candidate.as_deref() {
             return;
         }
         let candidate = target.map(str::to_owned);
-        self.close_preview();
+        // Crossing a neighbor on the way to a card must not destroy the
+        // current picker. A replacement has the same dwell as first opening.
+        self.cancel_preview_dwell();
         if candidate.is_some() {
             // SAFETY: The timer belongs to our UI window.
             unsafe { SetTimer(Some(self.input), PREVIEW_TIMER, PREVIEW_DWELL_MS, None) };
             self.preview_candidate = candidate;
+        }
+    }
+
+    pub(super) fn cancel_preview_dwell(&mut self) {
+        if self.preview_candidate.take().is_some() {
+            // SAFETY: The one-shot dwell belongs to our UI window.
+            unsafe {
+                let _ = KillTimer(Some(self.input), PREVIEW_TIMER);
+            }
         }
     }
 
@@ -85,9 +99,6 @@ impl App {
             self.close_preview();
             return Ok(());
         }
-        if self.preview.is_some() {
-            return Ok(());
-        }
         // SAFETY: End the one-shot dwell before creating the preview.
         unsafe {
             let _ = KillTimer(Some(self.input), PREVIEW_TIMER);
@@ -104,6 +115,47 @@ impl App {
         {
             return Ok(());
         }
+        self.show_preview(candidate, index)
+    }
+
+    /// As on the Windows taskbar, a click on an app with several windows
+    /// shows them to pick from, instead of bringing them all to the front.
+    /// Whether the picker is now open for `id`: false where it cannot open
+    /// here (another icon under the pointer, a menu open, an unfolded group,
+    /// a dock on another display), and the click then does what it did.
+    pub(super) fn show_windows_on_click(&mut self, id: &str) -> bool {
+        if self.preview.as_ref().is_some_and(|view| view.app_id == id) {
+            return true;
+        }
+        let Some(index) = self
+            .preview_target()
+            .and_then(|(target, index)| (target == id).then_some(index))
+        else {
+            return false;
+        };
+        self.cancel_preview_dwell();
+        if let Err(error) = self.show_preview(id.to_owned(), index) {
+            muelle_shell::log::line(&format!("selector de ventanas al hacer clic: {error:#}"));
+        }
+        self.preview.is_some()
+    }
+
+    /// Whether a press on the hovered icon leaves its open picker up: the
+    /// click that follows only keeps it, so it must not close and open again.
+    pub(super) fn press_keeps_preview(&self) -> bool {
+        let Some(view) = &self.preview else {
+            return false;
+        };
+        self.hovered
+            .and_then(|index| self.entries.get(index))
+            .is_some_and(|entry| {
+                entry.role == Role::App
+                    && entry.id.as_deref() == Some(view.app_id.as_str())
+                    && self.windows_of(&view.app_id).len() > 1
+            })
+    }
+
+    fn show_preview(&mut self, candidate: String, index: usize) -> Result<()> {
         let Some(stage) = &self.stage else {
             return Ok(());
         };
@@ -115,11 +167,7 @@ impl App {
         );
         let rect = &state.rects[index];
         let anchor = stage.screen_rect(*rect);
-        let windows = if let Some(hwnd) = window_of(&candidate) {
-            vec![hwnd]
-        } else {
-            self.preview_order.windows_of(&self.windows, &candidate)
-        };
+        let windows = self.preview_windows(&candidate);
         if windows.is_empty() {
             return Ok(());
         }
@@ -137,6 +185,37 @@ impl App {
         )?);
         // The view owns its animation and dismissal timer while it is open.
         self.render()?;
+        Ok(())
+    }
+
+    fn preview_windows(&self, id: &str) -> Vec<isize> {
+        if let Some(hwnd) = window_of(id) {
+            self.windows
+                .iter()
+                .find(|w| w.hwnd == hwnd && self.window_on_display(hwnd, self.app_display()))
+                .map(|w| w.hwnd)
+                .into_iter()
+                .collect()
+        } else {
+            let mut windows = self.preview_order.windows_of(&self.windows, id);
+            let screen = self.app_display();
+            windows.retain(|&hwnd| self.window_on_display(hwnd, screen));
+            windows
+        }
+    }
+
+    pub(super) fn sync_preview(&mut self) -> Result<()> {
+        let Some(view) = &self.preview else {
+            return Ok(());
+        };
+        let windows = self.preview_windows(&view.app_id);
+        if windows.is_empty() {
+            self.close_preview();
+        } else if !view.matches(&windows)
+            && let Some(view) = &mut self.preview
+        {
+            view.sync_windows(&self.gfx, windows)?;
+        }
         Ok(())
     }
 }
@@ -209,5 +288,119 @@ mod preview_order_tests {
         assert_eq!(order.windows_of(&current, "editor"), vec![4]);
         order.update(&[]);
         assert!(order.0.is_empty());
+    }
+
+    #[test]
+    #[ignore = "Offscreen owned HWNDs and DWM only; no user input, focus or settings changes"]
+    fn crossing_a_neighbor_icon_does_not_destroy_the_open_window_picker() -> anyhow::Result<()> {
+        use crate::{
+            app::{
+                Entry, Role,
+                visibility::tests::{Fixture, queue},
+            },
+            multi_window_view::{Anchor, MultiWindowView},
+            scene::Theme,
+        };
+        use muelle_core::{frame::DockEdge, layout::ItemKind};
+        use windows::Win32::Foundation::RECT;
+        let _queue = queue()?;
+        let mut fixture = Fixture::new()?;
+        let app = &mut fixture.app;
+        app.windows = vec![
+            window(app.visual.0 as isize, "putty", false),
+            window(app.input.0 as isize, "editor", false),
+        ];
+        app.entries = ["putty", "editor"]
+            .map(|id| Entry {
+                kind: ItemKind::Icon,
+                id: Some(id.into()),
+                role: Role::App,
+                running: true,
+                members: Vec::new(),
+            })
+            .to_vec();
+        app.preview = Some(MultiWindowView::show(
+            &app.gfx,
+            "putty".into(),
+            vec![app.visual.0 as isize],
+            &Anchor {
+                icon: RECT {
+                    left: -32000,
+                    top: -31000,
+                    right: -31940,
+                    bottom: -30940,
+                },
+                screen: RECT {
+                    left: -33000,
+                    top: -33000,
+                    right: -30000,
+                    bottom: -30000,
+                },
+                edge: DockEdge::Bottom,
+            },
+            1.0,
+            Theme::new(crate::appearance::current()),
+        )?);
+        app.hovering = true;
+        app.hovered = Some(1);
+        app.aim_preview();
+        assert_eq!(
+            app.preview.as_ref().map(|view| view.app_id.as_str()),
+            Some("putty"),
+            "a neighboring icon must dwell before replacing the picker"
+        );
+        assert_eq!(app.preview_candidate.as_deref(), Some("editor"));
+        app.hovered = Some(0);
+        app.aim_preview();
+        assert!(
+            app.preview_candidate.is_none(),
+            "returning to the source cancels replacement"
+        );
+        app.hovered = Some(1);
+        app.aim_preview();
+        app.on_mouse_leave()?;
+        assert!(
+            app.preview.is_some(),
+            "leaving the dock hands the picker to its own dismissal logic"
+        );
+        assert!(
+            app.preview_candidate.is_none(),
+            "leaving cancels the neighboring icon's dwell"
+        );
+        // Reuse the same open picker as sessions appear/disappear. The old
+        // implementation closed it even though the app's icon did not move.
+        app.preview_order.update(&app.windows);
+        app.sync_preview()?;
+        assert!(app.preview.is_some());
+        app.windows[1].app_id = "putty".into();
+        app.sync_preview()?;
+        assert!(
+            app.preview
+                .as_ref()
+                .is_some_and(|view| view.matches(&[app.visual.0 as isize, app.input.0 as isize]))
+        );
+        app.windows.remove(0);
+        app.preview_order.update(&app.windows);
+        app.sync_preview()?;
+        assert!(
+            app.preview
+                .as_ref()
+                .is_some_and(|view| view.matches(&[app.input.0 as isize]))
+        );
+        // A minimized-window tile addresses an HWND, not an app identifier.
+        app.preview
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("picker unexpectedly closed"))?
+            .app_id = crate::app::window_id(app.input.0 as isize);
+        app.sync_preview()?;
+        assert!(app.preview.is_some());
+        app.windows.clear();
+        app.sync_preview()?;
+        assert!(
+            app.preview.is_none(),
+            "the last closed session dismisses the picker"
+        );
+        app.close_preview();
+        Ok(())
     }
 }

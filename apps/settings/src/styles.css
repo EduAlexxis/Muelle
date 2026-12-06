@@ -547,9 +547,9 @@ input:focus-visible {
 .preview-dock i:nth-child(3) { background: #a488d5; }
 .preview-dock i:nth-child(4) { background: #70bfa4; }
 .preview-dock i:nth-child(5) { background: #d68093; }
-.preview-screen-island { height: 82px; }
+.preview-screen-island { height: 104px; }
 /* The mascot on the rim of a small dock, at the same cell size for both. */
-.preview-screen-mascot { height: 96px; }
+.preview-screen-mascot { height: 112px; }
 /* Each mascot over its own world, light in both themes like an illustration:
    the crab's beach, the cat's cosy room, the fox's forest, the capybara's hot
    spring, the mochi's soft lavender and the girl's cherry blossom. */
@@ -559,22 +559,15 @@ input:focus-visible {
 .preview-screen-mascot[data-character="capybara"] { background: linear-gradient(180deg, #eef8f3 0%, #c4e8dc 55%, #8fcfbf 100%); }
 .preview-screen-mascot[data-character="girl"] { background: radial-gradient(circle at 50% 35%, #fff6fa 0%, #fbd9e9 55%, #f1b2cf 100%); }
 .preview-screen-mascot[data-character="mochi"] { background: radial-gradient(circle at 50% 35%, #fbf9ff 0%, #e2dbfb 55%, #c3b5f0 100%); }
-.preview-mascot { position: absolute; left: 50%; top: 50%; width: auto; transform: translate(-50%, -50%); filter: drop-shadow(0 2px 2px #0002); }
-.preview-screen-island .preview-window { left: 29%; top: 43%; width: 42%; height: 39%; opacity: .72; }
-.preview-island { position: absolute; top: 0; color: #15171b; filter: drop-shadow(0 1px 1px #0002); }
-.preview-island[data-style="notch"] { left: 50%; transform: translateX(-50%); width: 88px; height: 22px; }
-.preview-island > svg { width: 100%; height: 100%; }
-.preview-island[data-style="bubble"] { right: 18px; top: 4px; width: 72px; height: 18px; background: currentColor; border-radius: 12px; }
-.preview-island-content { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 5px; }
+.preview-screen-mascot[data-character="santa"] { background: radial-gradient(circle at 25% 20%, #fffdf4 0 1px, transparent 2px), radial-gradient(circle at 75% 35%, #fffdf4 0 1px, transparent 2px), linear-gradient(180deg, #beddea 0%, #dceef5 66%, #f9f7ef 67%); }
+.mascot-shadow { position: absolute; left: 50%; bottom: 10px; width: 38px; height: 5px; transform: translateX(-50%); border-radius: 50%; background: #29203124; filter: blur(1px); }
+.mascot-anchor { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); }
+.mascot-actor, .mascot-sprite { display: block; width: 100%; height: 100%; }
+.mascot-actor { transform-origin: 50% 100%; }
+.mascot-workout { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background-repeat: no-repeat; opacity: 0; filter: drop-shadow(0 2px 1px #0002); }
+.mascot-sprite { background-repeat: no-repeat; image-rendering: pixelated; filter: drop-shadow(0 2px 1px #0002); }
 .preview-album { display: grid; place-items: center; width: 11px; height: 11px; border-radius: 50%; background: linear-gradient(145deg, #d58761, #80649a); }
 .preview-album svg { width: 8px; height: 8px; fill: none; stroke: #fff; stroke-width: 1.5; }
-.preview-song { display: flex; flex-direction: column; gap: 3px; width: 24px; }
-.preview-song i { height: 2px; border-radius: 1px; background: #eef0f4; }
-.preview-song i + i { width: 65%; opacity: .45; }
-.preview-wave { display: flex; align-items: center; gap: 1px; height: 9px; }
-.preview-wave i { width: 2px; height: 4px; border-radius: 1px; background: #e8a47b; }
-.preview-wave i:nth-child(2) { height: 8px; }
-.preview-wave i:nth-child(3) { height: 6px; }
 .preview-speed { width: 100%; max-width: 120px; height: 48px; color: var(--text-dim); }
 
 .card-note { margin: 0; padding: 0 14px 14px; }
@@ -680,6 +673,11 @@ input:focus-visible {
   color: #ff453a;
   margin: 0;
 }
+.error p { margin: 0; }
+.error details { margin-top: 6px; }
+.error summary { cursor: pointer; }
+.error pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.error .push { margin-top: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   .toggle,
@@ -713,15 +711,11 @@ input:focus-visible {
 .preview-density .preview-dock i { flex: 0 0 var(--mini-icon); border-radius: 4px; }
 
 
-/* Masonry: balanced columns of tiles in a repeating mix of shapes. */
-.wallpaper-grid { columns: 4; column-gap: 10px; padding: 0 14px; }
-.wallpaper-choice { display: block; width: 100%; margin: 0 0 10px; padding: 0; border: 0; break-inside: avoid; color: var(--text); background: none; font: inherit; text-align: start; cursor: default; }
+/* Masonry: independent vertical stacks, assigned by preview height. */
+.wallpaper-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 10px; padding: 10px 14px; }
+.wallpaper-column { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.wallpaper-choice { display: block; width: 100%; margin: 0; padding: 0; border: 0; color: var(--text); background: none; font: inherit; text-align: start; cursor: default; }
 .wallpaper-image { position: relative; display: block; overflow: hidden; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: 8px; background: var(--hover); }
-.wallpaper-choice:nth-child(6n + 1) .wallpaper-image { aspect-ratio: 4 / 3; }
-.wallpaper-choice:nth-child(6n + 2) .wallpaper-image { aspect-ratio: 1; }
-.wallpaper-choice:nth-child(6n + 4) .wallpaper-image { aspect-ratio: 5 / 4; }
-.wallpaper-choice:nth-child(6n + 5) .wallpaper-image { aspect-ratio: 16 / 10; }
-.wallpaper-choice:nth-child(6n) .wallpaper-image { aspect-ratio: 7 / 6; }
 .wallpaper-image img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 0.35s ease; }
 .wallpaper-choice:hover .wallpaper-image img { transform: scale(1.04); }
 .wallpaper-choice:hover .wallpaper-image { border-color: var(--text-dim); }
@@ -735,12 +729,120 @@ input:focus-visible {
 .wallpaper-check { position: absolute; right: 6px; top: 6px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #fff; background: var(--accent); box-shadow: 0 1px 3px #0004; }
 .wallpaper-check svg { width: 13px; height: 13px; }
 .wallpaper-status { margin: 8px 14px 14px; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
+.wallpaper-status details { margin-top: 8px; overflow-wrap: anywhere; }
 .wallpaper-pending { position: absolute; left: calc(50% - 10px); top: calc(50% - 10px); width: 20px; height: 20px; border: 2px solid #fff6; border-top-color: #fff; border-radius: 50%; animation: wallpaper-spin .8s linear infinite; box-shadow: 0 0 0 4px #0003; }
 @keyframes wallpaper-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .wallpaper-pending { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .wallpaper-image img, .wallpaper-name { transition: none; } .wallpaper-choice:hover .wallpaper-image img { transform: none; } }
 
 /* Physical controls and screen diagrams keep their screen coordinates in RTL. */
+/* On/off options as pictures (FeatureTiles): grey while off, lit while on. */
+.feature-tiles { clear: both; display: grid; gap: 10px; }
+.feature-tile {
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0;
+  padding: 8px 8px 9px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--card); color: inherit; font: inherit; text-align: start; cursor: default;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+.feature-tile:hover { background: var(--hover); }
+.feature-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.feature-tile[data-on] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--card)); box-shadow: 0 0 0 1px var(--accent); }
+.feature-preview { display: flex; justify-content: center; align-items: center; height: 46px; pointer-events: none; transition: filter .2s ease, opacity .2s ease; }
+.feature-tile:not([data-on]) .feature-preview { filter: grayscale(1); opacity: .45; }
+.feature-label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.feature-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
+.feature-switch { flex: none; position: relative; width: 22px; height: 13px; border-radius: 7px; background: var(--track); transition: background .16s ease; }
+.feature-switch i { position: absolute; top: 1.5px; left: 1.5px; width: 10px; height: 10px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; transition: transform .16s ease; }
+.feature-tile[data-on] .feature-switch { background: var(--accent); }
+.feature-tile[data-on] .feature-switch i { transform: translateX(9px); }
+
+/* A slice of the menu bar: dark glass with white type, in both themes. */
+.bar-strip {
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 30px; padding: 0 8px;
+  border-radius: 7px; background: linear-gradient(180deg, #2c3a40, #1f2a2f); color: #fff;
+  box-shadow: inset 0 1px 0 #ffffff1a, 0 1px 3px #0003; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
+}
+.bar-item { display: inline-flex; align-items: center; gap: 4px; }
+.bar-item b, .bar-columns b { font-weight: 600; }
+.bar-icon { width: 15px; height: 15px; flex: none; }
+.bar-ring { width: 13px; height: 13px; }
+.bar-columns { display: grid; grid-template-columns: auto auto; column-gap: 10px; row-gap: 1px; font-size: 9.5px; line-height: 1.1; }
+.bar-pill { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px 0 4px; border-radius: 10px; background: #0c0e11; }
+.bar-song { display: flex; flex-direction: column; gap: 3px; width: 30px; }
+.bar-song i { height: 2.5px; border-radius: 2px; background: #fff; opacity: .9; }
+.bar-song i:last-child { width: 65%; opacity: .45; }
+.bar-wave { display: flex; align-items: center; gap: 1.5px; height: 10px; }
+.bar-wave i { width: 2px; border-radius: 1px; background: #5ed38b; }
+.bar-wave i:nth-child(1) { height: 5px; } .bar-wave i:nth-child(2) { height: 9px; }
+.bar-wave i:nth-child(3) { height: 6px; } .bar-wave i:nth-child(4) { height: 8px; }
+.bar-clock { opacity: .85; }
+.bar-bell { position: relative; }
+.bar-bell i { position: absolute; top: -1px; right: -2px; width: 6px; height: 6px; border-radius: 50%; background: #ff453a; box-shadow: 0 0 0 1.5px #1f2a2f; }
+
+/* Two displays, each with its own bar. */
+.mini-displays { display: flex; align-items: flex-end; gap: 6px; height: 40px; }
+.mini-display { position: relative; display: block; width: 40px; height: 27px; border: 2px solid #3a4650; border-radius: 4px; background: linear-gradient(155deg, #8ec5f0, #5a8fc7); overflow: hidden; }
+.mini-display[data-wide] { width: 52px; height: 32px; }
+.mini-display::after { content: ""; position: absolute; left: 50%; bottom: -8px; width: 12px; height: 6px; transform: translateX(-50%); }
+.mini-display-bar { position: absolute; inset: 0 0 auto; height: 6px; display: flex; align-items: center; justify-content: space-between; padding: 0 3px; background: #1f2a2f; }
+.mini-display-bar i { width: 7px; height: 1.5px; border-radius: 1px; background: #fff; opacity: .8; }
+
+/* How the bar or the dock hides. */
+.preview-hiding { height: 96px; }
+.preview-hiding .hiding-window { left: 14%; top: 24%; width: 72%; height: 54%; }
+.preview-hiding[data-target="dock"] .hiding-window { top: 12%; height: 62%; }
+.preview-hiding[data-mode="automatic"] .hiding-subject { opacity: .0; }
+.preview-hiding[data-mode="automatic"][data-target="bar"]::before,
+.preview-hiding[data-mode="automatic"][data-target="dock"]::before {
+  content: ""; position: absolute; left: 30%; right: 30%; height: 2px; border-radius: 2px; background: var(--accent); opacity: .85;
+}
+.preview-hiding[data-mode="automatic"][data-target="bar"]::before { top: 1px; }
+.preview-hiding[data-mode="automatic"][data-target="dock"]::before { bottom: 1px; }
+.hiding-pointer { position: absolute; left: 49%; width: 9px; height: 12px; fill: #fff; stroke: #111; stroke-width: 1; filter: drop-shadow(0 1px 1px #0004); }
+.preview-hiding[data-target="bar"] .hiding-pointer { top: 3px; }
+.preview-hiding[data-target="dock"] .hiding-pointer { bottom: 3px; transform: rotate(180deg) scaleX(-1); }
+/* Intelligent: a maximized window reaches under it, so it steps aside. */
+.preview-hiding[data-mode="intelligent"] .hiding-window { left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
+/* The bar or the dock slips away from the window, half out of sight. */
+.preview-hiding[data-mode="intelligent"] .hiding-subject { z-index: 1; opacity: .55; }
+.preview-hiding[data-mode="intelligent"][data-target="bar"] .hiding-subject { transform: translateY(-55%); }
+.preview-hiding[data-mode="intelligent"][data-target="dock"] .hiding-subject { transform: translate(-50%, 70%); }
+.preview-hiding[data-mode="intelligent"]::after {
+  content: ""; position: absolute; left: 50%; width: 7px; height: 7px; border: solid var(--accent); border-width: 0 2px 2px 0; opacity: .9;
+}
+.preview-hiding[data-mode="intelligent"][data-target="bar"]::after { top: 12px; transform: translateX(-50%) rotate(-135deg); }
+.preview-hiding[data-mode="intelligent"][data-target="dock"]::after { bottom: 12px; transform: translateX(-50%) rotate(45deg); }
+
+/* Fixed dock items as their icons. */
+/* Fixed dock items: their own icons, no tile behind, a soft shadow as on the dock. */
+.dock-item { width: 44px; height: 44px; object-fit: contain; filter: drop-shadow(0 2px 3px #0003); }
+.feature-tile:has(.dock-item) .feature-preview { height: 54px; }
+
+/* A miniature menu bar: the app's name at the left, status icons and the clock at the right. */
+.mini-bar {
+  position: absolute; inset: 0 0 auto; height: 12px; display: flex; align-items: center; justify-content: space-between; padding: 0 6px;
+  background: color-mix(in srgb, var(--sidebar) 88%, transparent); backdrop-filter: blur(6px); box-shadow: 0 1px 0 #00000014;
+}
+.mini-bar-app { width: 22px; height: 3px; border-radius: 2px; background: var(--text); opacity: .7; }
+.mini-bar-status { display: flex; align-items: center; gap: 3px; }
+.mini-bar-status i { width: 4px; height: 4px; border-radius: 1.5px; background: var(--text-dim); opacity: .8; }
+.mini-bar-status b { width: 14px; height: 3px; margin-left: 2px; border-radius: 2px; background: var(--text-dim); }
+
+/* The notch, hanging from the bar's top edge and curving into it. */
+.island-notch { position: absolute; top: 0; left: 50%; width: 46%; height: 24px; transform: translateX(-50%); filter: drop-shadow(0 2px 3px #0004); }
+.island-notch > svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: #0c0e11; }
+.island-content { position: absolute; inset: 0 9% 2px; display: flex; align-items: center; justify-content: center; gap: 5px; }
+/* The bubbles: pills inside the bar, the music and the AI limits. */
+.island-bubbles { position: absolute; top: 1.5px; left: 50%; display: flex; gap: 4px; transform: translateX(-50%); }
+.island-bubble { display: inline-flex; align-items: center; gap: 4px; height: 17px; padding: 0 6px 0 3px; border-radius: 9px; background: #0c0e11; color: #fff; font-size: 8px; font-weight: 600; box-shadow: 0 1px 3px #0004; }
+.island-bubble img { width: 10px; height: 10px; margin-left: 2px; }
+.preview-screen-island[data-style="bubble"] .mini-bar { height: 20px; }
+.preview-screen-island .island-window { left: 24%; top: 36%; width: 52%; height: 50%; opacity: .8; }
+.preview-screen-island .preview-album { width: 12px; height: 12px; }
+
+/* AI usage logos in the bar tile. */
+.bar-logo { width: 14px; height: 14px; }
+
 .traffic, .toggle, .slider, .preview-screen, .preview-density { direction: ltr; }
 .window[dir="rtl"] .visual-legend { float: right; }
  .window[dir="rtl"] .row-hint { line-height: 1.6; }

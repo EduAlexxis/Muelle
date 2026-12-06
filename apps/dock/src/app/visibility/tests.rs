@@ -68,15 +68,18 @@ impl Fixture {
             gfx,
             target,
             appbar: None,
+            dock_mirrors: Vec::new(),
             taskbar_worker: None,
             taskbar_retry: false,
             taskbar_attempts: 0,
             fullscreen: false,
             smart_hidden: false,
+            peek_until: None,
             moving_since: None,
             roster: Roster::default(),
             tracker: WindowTracker::default(),
             windows: Vec::new(),
+            display_apps: crate::app::display_apps::DisplayApps::default(),
             preview_order: PreviewOrder::default(),
             last_rects: HashMap::new(),
             entries: Vec::new(),
@@ -120,10 +123,12 @@ impl Fixture {
             menubar: None,
             edge_watch: None,
             dock_display: None,
+            followed_display: None,
             names: HashMap::new(),
             calmed: Vec::new(),
             started: false,
             stage: None,
+            backdrop_startup: crate::app::backdrops::StartupRecovery::default(),
             hovering: false,
             hovered: None,
             preview_candidate: None,
@@ -163,6 +168,142 @@ pub(in crate::app) fn queue() -> windows::core::Result<windows::System::Dispatch
             apartmentType: DQTAT_COM_STA,
         })
     }
+}
+
+#[test]
+#[ignore = "Hidden test-owned HWND capture only; no pointer, foreground, taskbar or settings changes"]
+fn native_dock_leave_cannot_leave_an_idle_capture_blocking_sibling_windows() -> Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    app.config.weather = false;
+    app.config.mascot = false;
+    // A stale capture in the same UI thread routes sibling bar clicks back to
+    // the Dock even though no press/drag is active. An outside app click releases it.
+    app.hovering = true;
+    unsafe { SetCapture(app.input) };
+    assert_eq!(unsafe { GetCapture() }, app.input);
+    app.on_mouse_leave()?;
+    assert!(
+        unsafe { GetCapture() }.is_invalid(),
+        "leaving an idle Dock must release its capture"
+    );
+
+    // A real pending press still needs capture so releasing outside can cancel it.
+    app.hovering = true;
+    app.press = Some(Press {
+        id: "fixture-app".into(),
+        at: POINT::default(),
+        draggable: true,
+    });
+    unsafe { SetCapture(app.input) };
+    app.on_mouse_leave()?;
+    assert_eq!(unsafe { GetCapture() }, app.input);
+    app.press = None;
+    app.on_mouse_leave()?;
+    assert!(
+        unsafe { GetCapture() }.is_invalid(),
+        "cleanup also applies after a previously delivered leave"
+    );
+
+    // Native menus and OLE drops may use the input HWND without a Dock press.
+    app.menu_open = true;
+    unsafe { SetCapture(app.input) };
+    app.on_mouse_leave()?;
+    assert_eq!(unsafe { GetCapture() }, app.input);
+    app.menu_open = false;
+    app.drag_over = true;
+    app.on_mouse_leave()?;
+    assert_eq!(unsafe { GetCapture() }, app.input);
+    app.drag_over = false;
+    app.on_mouse_leave()?;
+    assert!(unsafe { GetCapture() }.is_invalid());
+
+    // Never take capture away from another Muelle popup or slider.
+    unsafe { SetCapture(app.visual) };
+    app.on_mouse_leave()?;
+    assert_eq!(unsafe { GetCapture() }, app.visual);
+    unsafe { ReleaseCapture()? };
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden test-owned Dock only; no settings writes, taskbar or work-area changes"]
+fn native_settings_size_preview_applies_every_step_without_starting_other_services() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    // Keep the test scene hidden even though its geometry uses the real DPI.
+    app.fullscreen = true;
+    app.config.menu_bar = false;
+    app.config.mascot = false;
+    app.config.weather = false;
+    app.config.magnification = false;
+    app.config.show_downloads = false;
+    app.config.show_trash = false;
+    app.config.pin_explorer = false;
+    app.config.check_updates = false;
+    app.config.auto_update = false;
+    let started = Instant::now();
+    for size in (24..=96).step_by(4).chain((24..96).step_by(4).rev()) {
+        let next = Config {
+            icon_size: size,
+            ..app.config.clone()
+        };
+        app.apply_saved_config(next)?;
+        let stage = app
+            .stage
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing Dock preview stage"))?;
+        assert_eq!(stage.key.icon_size, size);
+        assert!((stage.icon - size as f32 * stage.scale).abs() < 0.01);
+        assert!(app.menubar.is_none() && app.edge_watch.is_none());
+        assert!(app.appbar.is_none() && app.app_badges.is_none());
+    }
+    eprintln!("37 native size previews: {:?}", started.elapsed());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Own hidden windows and edge observer only; no taskbar, focus or settings changes"]
+fn native_fixed_display_is_retained_in_all_hiding_modes_and_rejects_other_edges() -> Result<()> {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetForegroundWindow};
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    let foreground = unsafe { GetForegroundWindow() };
+    let primary = RECT {
+        left: -33000,
+        top: -33000,
+        right: -30000,
+        bottom: -30000,
+    };
+    let chosen = RECT {
+        left: -30000,
+        right: -27000,
+        ..primary
+    };
+    app.config.menu_bar = false;
+    app.config.dock_monitor = Some("chosen-monitor".into());
+    for (automatic, intelligent) in [(false, false), (true, false), (false, true)] {
+        app.config.auto_hide = automatic;
+        app.config.smart_hide = intelligent;
+        app.dock_display = Some(chosen);
+        app.configure_edge_watcher(vec![primary, chosen]);
+        assert_eq!(app.dock_display, Some(chosen));
+        app.reveal_dock(
+            POINT {
+                x: primary.left + 100,
+                y: primary.bottom - 1,
+            },
+            primary,
+        )?;
+        assert_eq!(app.dock_display, Some(chosen));
+        assert_eq!(app.edge_watch.is_some(), automatic || intelligent);
+    }
+    assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+    Ok(())
 }
 
 #[test]
@@ -242,6 +383,42 @@ fn native_hiding_reconciles_all_modes_when_the_desktop_returns() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Native hiding regression; only hidden test-owned windows, no user settings writes"]
+fn native_attention_brings_a_hidden_dock_out_until_its_bounce_ends() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    // Issue #120: a hidden dock showed an app's call for attention nowhere.
+    app.config.auto_hide = true;
+    app.slide = Spring::at(1.0, 24.0);
+    app.peek_for_attention(2.0)?;
+    assert_eq!(app.slide.target, 0.0, "a hidden dock comes out");
+    app.hide_if_unused()?;
+    assert_eq!(
+        app.slide.target, 0.0,
+        "an early hide timer waits for the bounce"
+    );
+    app.peek_until = Some(Instant::now() - std::time::Duration::from_millis(1));
+    app.hide_if_unused()?;
+    assert_eq!(app.slide.target, 1.0, "it hides again after the bounce");
+    assert!(app.peek_until.is_none());
+    // Never over a full-screen app, and nothing to do for a shown dock.
+    app.fullscreen = true;
+    app.peek_for_attention(2.0)?;
+    assert_eq!(app.slide.target, 1.0, "no peek over a full-screen app");
+    app.fullscreen = false;
+    app.config.auto_hide = false;
+    app.config.smart_hide = false;
+    app.slide = Spring::at(0.0, 24.0);
+    app.peek_for_attention(2.0)?;
+    assert!(
+        app.peek_until.is_none(),
+        "a dock that does not hide stays as it is"
+    );
     Ok(())
 }
 
@@ -341,6 +518,29 @@ fn native_hiding_clears_overlap_when_automatic_hiding_takes_precedence() -> Resu
 }
 
 #[test]
+fn only_the_menu_bars_of_other_displays_dim() {
+    use super::menu_bar_dimmed_on;
+    use windows::Win32::Foundation::RECT;
+    let left = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    let right = RECT {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1440,
+    };
+    // Not following, or nothing focused yet: every bar shows.
+    assert!(!menu_bar_dimmed_on(None, left));
+    assert!(!menu_bar_dimmed_on(None, right));
+    assert!(!menu_bar_dimmed_on(Some(right), right));
+    assert!(menu_bar_dimmed_on(Some(right), left));
+}
+
+#[test]
 fn flyouts_keep_the_dock_as_it_was_and_the_desktop_shows_it() {
     use super::smart_covered;
     for was_hidden in [false, true] {
@@ -394,6 +594,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         scale: 1.0,
         revision: 0,
         language: muelle_config::Language::En,
+        temperature_unit: Default::default(),
     };
     let make_card = |gfx: &Gfx| {
         Card::new(
@@ -498,6 +699,7 @@ fn native_forecast_popup_holds_autohide_ignores_foreign_events_and_closes() -> R
             glass: false,
         },
         language: muelle_config::Language::Es,
+        temperature_unit: Default::default(),
         revision: 0,
         hour: 0,
         has_data: false,
@@ -524,4 +726,52 @@ fn native_forecast_popup_holds_autohide_ignores_foreign_events_and_closes() -> R
         "closing the forecast releases the autohide hold"
     );
     Ok(())
+}
+
+#[test]
+fn an_app_on_another_display_hides_the_intelligent_dock() {
+    use super::{app_overlap, smart_covered};
+    use windows::Win32::Foundation::RECT;
+    let first = RECT {
+        left: 0,
+        top: 0,
+        right: 3840,
+        bottom: 2160,
+    };
+    let dock = RECT {
+        left: 1100,
+        top: 2020,
+        right: 2740,
+        bottom: 2160,
+    };
+    let maximized_here = RECT {
+        left: 0,
+        top: 49,
+        right: 3840,
+        bottom: 2160,
+    };
+    let small_here = RECT {
+        left: 700,
+        top: 200,
+        right: 2000,
+        bottom: 1200,
+    };
+    let on_second = RECT {
+        left: 3840,
+        top: 49,
+        right: 7680,
+        bottom: 2160,
+    };
+    assert_eq!(app_overlap(first, dock, Some(maximized_here)), Some(true));
+    assert_eq!(app_overlap(first, dock, Some(small_here)), Some(false));
+    assert_eq!(app_overlap(first, dock, Some(on_second)), Some(true));
+    assert_eq!(app_overlap(first, dock, None), Some(false));
+    // Working on the second display, the dock left on the first goes away.
+    for was_hidden in [false, true] {
+        assert!(smart_covered(
+            app_overlap(first, dock, Some(on_second)),
+            false,
+            was_hidden
+        ));
+    }
 }

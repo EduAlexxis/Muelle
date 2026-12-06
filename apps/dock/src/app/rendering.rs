@@ -25,9 +25,38 @@ use super::{
     window_of,
 };
 
+/// One geometry source for every edge; the gap is already DPI-scaled by the caller.
+pub(super) fn dock_origin(
+    screen: RECT,
+    edge: DockEdge,
+    top_inset: i32,
+    size: (f32, f32),
+    gap: f32,
+) -> (f32, f32) {
+    let (length, depth) = size;
+    let centred = (screen.top + top_inset) as f32
+        + (((screen.bottom - screen.top - top_inset) as f32 - length) / 2.0).round();
+    match edge {
+        DockEdge::Bottom => (
+            screen.left as f32 + (((screen.right - screen.left) as f32 - length) / 2.0).round(),
+            screen.bottom as f32 - gap - depth,
+        ),
+        DockEdge::Left => (screen.left as f32 + gap, centred),
+        DockEdge::Right => (screen.right as f32 - gap - depth, centred),
+    }
+}
+
+/// Where the divider after the pinned apps goes among `apps` app icons, if
+/// it shows: apps come pinned first, and it only sets apart running apps that
+/// are not pinned after them.
+fn pinned_divider_at(enabled: bool, pinned: usize, apps: usize) -> Option<usize> {
+    (enabled && pinned > 0 && apps > pinned).then_some(pinned)
+}
+
 impl App {
     /// List of items: apps, recents, Downloads, and recycle bin, separated into
-    /// sections as in macOS.
+    /// sections as in macOS. Optionally, pinned apps are also set apart from
+    /// running ones (`Config::separate_pinned`).
     pub(super) fn current_entries(&self) -> Vec<Entry> {
         let separator = || Entry {
             kind: ItemKind::Separator,
@@ -56,6 +85,13 @@ impl App {
                 None => icon(&app.id, Role::App, app.running),
             })
             .collect();
+        if let Some(at) = pinned_divider_at(
+            self.config.separate_pinned,
+            self.roster.pinned().len(),
+            entries.len(),
+        ) {
+            entries.insert(at, separator());
+        }
         if self.config.show_start {
             entries.insert(0, icon(START_ID, Role::Start, false));
         }
@@ -106,39 +142,6 @@ impl App {
         entries
     }
 
-    /// A wallpaper change does not change scene keys. Refresh the host samples
-    /// in place, preserving magnification, drag state and open previews/panels.
-    pub(super) fn refresh_backdrops(&mut self) -> Result<()> {
-        if let Some(stage) = &self.stage {
-            self.gfx.refresh_backdrops(&stage.scene.root)?;
-        }
-        if let Some(bar) = &self.menubar {
-            bar.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(preview) = &self.preview {
-            preview.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(group) = &self.group_view {
-            group.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(center) = &self.control_center {
-            center.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(calendar) = &self.calendar {
-            calendar.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(menu) = &self.tray_menu {
-            menu.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(card) = &self.weather.card {
-            card.refresh_backdrops(&self.gfx)?;
-        }
-        if let Some(popup) = &self.weather.popup {
-            popup.refresh_backdrops(&self.gfx)?;
-        }
-        Ok(())
-    }
-
     /// Recalculates sizes, positions, and scene for the current state. Does
     /// nothing if the scene inputs are unchanged, since many Windows notifications
     /// do not affect the dock.
@@ -146,7 +149,11 @@ impl App {
     /// windows back in place: after the displays change (see `events`).
     pub(super) fn rebuild(&mut self) -> Result<()> {
         self.close_group_view();
+        self.display_apps = super::display_apps::DisplayApps::default();
         self.stage = None;
+        for mirror in &mut self.dock_mirrors {
+            mirror.stage = None;
+        }
         self.refresh()
     }
 
@@ -164,11 +171,13 @@ impl App {
     /// another display changes nothing on the bar, and redrawing it took
     /// 25-50 ms of that move.
     pub(super) fn refresh_dock(&mut self) -> Result<()> {
+        self.sync_display_apps();
         let monitor = self
             .dock_monitor()
             .context("no se pudo consultar el monitor del dock")?;
         let edge = self.position();
         let key = StageKey {
+            edge_gap: self.config.dock_edge_gap,
             screen: monitor.screen,
             edge,
             top_inset: self.menu_bar_inset(monitor.screen, edge),
@@ -182,9 +191,10 @@ impl App {
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
             weather: self.config.weather,
-            entries: self.current_entries(),
+            entries: self.entries_on_display(monitor.screen),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
+            self.sync_dock_mirrors(monitor.screen)?;
             return Ok(());
         }
         self.close_preview();
@@ -280,22 +290,20 @@ impl App {
 
         // Position relative to the screen, not the work area; the work area
         // already excludes the strip reserved by the dock.
-        let margin = px(FLOAT_MARGIN);
-        let centred = span_start + ((length_room - dock.width) / 2.0).round();
-        let (dock_x, dock_y) = match edge {
-            DockEdge::Bottom => (
-                screen.left as f32 + ((screen_width - dock.width) / 2.0).round(),
-                screen.bottom as f32 - margin - dock.height,
-            ),
-            DockEdge::Left => (screen.left as f32 + margin, centred),
-            DockEdge::Right => (screen.right as f32 - margin - dock.height, centred),
-        };
+        let margin = px(key.edge_gap as f32);
+        let (dock_x, dock_y) = dock_origin(
+            screen,
+            edge,
+            key.top_inset,
+            (dock.width, dock.height),
+            margin,
+        );
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
         // A hidden dock leaves the whole screen to maximized windows.
         let strip = if self.config.hides_automatically() {
             0
         } else {
-            (dock.height + 2.0 * margin) as i32
+            (dock.height + margin + px(FLOAT_MARGIN)) as i32
         };
         // The resting dock's box on screen: across the edge it is as deep as
         // the layout is tall.
@@ -346,7 +354,7 @@ impl App {
             px(LABEL_ROOM)
         };
         let (room_x, room_top) = (room + side_growth, rise + label_room);
-        let window_zone = zone(room_x, room_top, room_x, room);
+        let window_zone = zone(room_x, room_top, room_x, room.max(margin));
         let window_frame = DockFrame::new(
             edge,
             (
@@ -456,12 +464,12 @@ impl App {
             scale,
             frame,
             window_frame,
-            rest_zone: zone(enter, enter, enter, enter),
+            rest_zone: zone(enter, enter, enter, enter.max(margin)),
             hover_zone: zone(
                 side_growth + leave,
                 rise + leave,
                 side_growth + leave,
-                leave,
+                leave.max(margin),
             ),
             // The thin strip at the screen edge that reveals a hidden dock,
             // as long as the dock (plus how far its icons spread).
@@ -485,7 +493,7 @@ impl App {
                     bottom: (dock_bottom + side_growth) as i32,
                 },
             },
-            slide_distance: dock.height + px(FLOAT_MARGIN) + room,
+            slide_distance: dock.height + margin + room,
             weather_place: None,
             layout: dock,
         };
@@ -513,6 +521,7 @@ impl App {
             };
             appbar.reserve(side, reservation, strip);
         }
+        self.sync_dock_mirrors(screen)?;
         Ok(())
     }
 
@@ -678,6 +687,54 @@ impl App {
             }
         }
         self.sync_weather();
+        self.render_dock_mirrors()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn edge_distance_is_scaled_on_every_edge_and_negative_monitor_coordinates() {
+        let screen = RECT {
+            left: -1920,
+            top: -1200,
+            right: 0,
+            bottom: 0,
+        };
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for logical_gap in [0.0, 8.0, 32.0] {
+                let gap = logical_gap * scale;
+                let size = (600.0 * scale, 64.0 * scale);
+                for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+                    let (x, y) = dock_origin(screen, edge, (32.0 * scale) as i32, size, gap);
+                    let distance = match edge {
+                        DockEdge::Bottom => screen.bottom as f32 - (y + size.1),
+                        DockEdge::Left => x - screen.left as f32,
+                        DockEdge::Right => screen.right as f32 - (x + size.1),
+                    };
+                    assert_eq!(distance, gap, "{edge:?}, scale={scale}");
+                    assert!(x >= screen.left as f32 && y >= screen.top as f32);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pinned_divider_tests {
+    use super::pinned_divider_at;
+
+    #[test]
+    fn the_pinned_divider_only_sets_running_apps_apart_when_chosen() {
+        // Off by default, as macOS.
+        assert_eq!(pinned_divider_at(false, 2, 4), None);
+        // Between the pinned apps and the running ones.
+        assert_eq!(pinned_divider_at(true, 2, 4), Some(2));
+        // Nothing to set apart: only pinned apps, or none pinned.
+        assert_eq!(pinned_divider_at(true, 2, 2), None);
+        assert_eq!(pinned_divider_at(true, 0, 3), None);
     }
 }

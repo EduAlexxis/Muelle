@@ -1,4 +1,5 @@
 use std::mem::size_of;
+pub mod displays;
 
 use windows::{
     Win32::{
@@ -61,23 +62,34 @@ pub fn energy_saver_on() -> bool {
 /// The input language of the window in front as two capital letters
 /// ("ES", "EN"), or `None` with a single language installed: the Windows
 /// taskbar only shows its language indicator when there is a choice.
+/// Korean, Japanese and Chinese add the IME input mode ("KO:한", "JA:あ",
+/// "JA:A"), even as the only language: their IME has a choice of its own,
+/// and the same letters type differently in each mode.
 #[must_use]
 pub fn input_language() -> Option<String> {
     use windows::Win32::{
         Globalization::LCIDToLocaleName, UI::Input::KeyboardAndMouse::GetKeyboardLayoutList,
     };
+    // Each thread has its own layout: the one that matters is in front.
+    let context = crate::keyboard::Context::current()?;
+    let glyph = context
+        .ime_mode()
+        .and_then(|mode| crate::keyboard::ime_glyph(context.layout, mode));
     // SAFETY: Read-only queries; `name` is a valid buffer for the locale name.
     unsafe {
-        if GetKeyboardLayoutList(None) < 2 {
+        if glyph.is_none() && GetKeyboardLayoutList(None) < 2 {
             return None;
         }
-        // Each thread has its own layout: the one that matters is in front.
-        let language = (crate::keyboard::Context::current()?.layout as usize & 0xFFFF) as u32;
+        let language = (context.layout as usize & 0xFFFF) as u32;
         let mut name = [0u16; 85];
         let len = usize::try_from(LCIDToLocaleName(language, Some(&mut name), 0)).ok()?;
         let tag = String::from_utf16_lossy(name.get(..len.checked_sub(1)?)?);
         let code = tag.split('-').next()?.to_uppercase();
-        (!code.is_empty()).then_some(code)
+        match glyph {
+            Some(glyph) if code.is_empty() => Some(glyph.to_owned()),
+            Some(glyph) => Some(format!("{code}:{glyph}")),
+            None => (!code.is_empty()).then_some(code),
+        }
     }
 }
 
@@ -187,6 +199,35 @@ pub fn monitor_at(point: POINT) -> Option<Monitor> {
     monitor_info(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) })
 }
 
+/// The display containing most of a window. Windows uses its restore rectangle
+/// when minimized, rather than the off-screen minimized coordinates. No DPI query.
+#[must_use]
+pub fn window_screen(window: isize) -> Option<RECT> {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+    };
+    if window == 0
+        || !unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(window as *mut _)))
+        }
+        .as_bool()
+    {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Read-only lookup; Windows fills this initialized structure.
+    unsafe {
+        let monitor = MonitorFromWindow(HWND(window as *mut _), MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcMonitor)
+    }
+}
+
 /// Physical bounds of the connected displays, including negative coordinates.
 #[must_use]
 pub fn monitor_rects() -> Vec<RECT> {
@@ -261,6 +302,7 @@ pub enum UiLanguage {
     Arabic,
     Bengali,
     Portuguese,
+    Russian,
 }
 
 /// The Windows display language, or English when Muelle has no text in it.
@@ -281,6 +323,7 @@ fn ui_language_from_id(language: u16) -> UiLanguage {
         0x01 => UiLanguage::Arabic,
         0x45 => UiLanguage::Bengali,
         0x16 => UiLanguage::Portuguese,
+        0x19 => UiLanguage::Russian,
         _ => UiLanguage::English,
     }
 }
@@ -389,6 +432,8 @@ mod language_tests {
             (0x0845, UiLanguage::Bengali),
             (0x0416, UiLanguage::Portuguese),
             (0x0816, UiLanguage::Portuguese),
+            (0x0419, UiLanguage::Russian),
+            (0x0819, UiLanguage::Russian),
             (0x0407, UiLanguage::English),
         ] {
             assert_eq!(ui_language_from_id(id), expected, "LANGID {id:04x}");

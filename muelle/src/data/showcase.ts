@@ -120,7 +120,7 @@ export const settingsDefaults = {
   magnifiedSizeMax: 160,
   autoHide: false,
   dockDensity: "normal",
-  dockAutoHideSpeed: "normal",
+  dockAutoHideSpeed: "fast",
   showStart: true,
   showDownloads: true,
   showTrash: true,

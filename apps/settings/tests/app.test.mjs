@@ -22,14 +22,14 @@ for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   });
   compiled.set(filename, runInThisContext(`(function(require,module,exports){${code}\n})`, { filename }));
 }
-const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt"].map((language) => [
+const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru"].map((language) => [
   language, JSON.parse(readFileSync(path.join(source, "i18n", `${language}.json`), "utf8")),
 ]));
 const base = {
   language: "en", menuBar: true, smartHide: false,
   iconSize: 48, magnifiedSize: 77,
   magnification: true, dockPosition: "bottom", genie: true, genieSpeed: "normal",
-  dockDensity: "normal", dockAutoHideSpeed: "normal", showStart: true,
+  dockDensity: "normal", dockAutoHideSpeed: "fast", showStart: true,
   showTrash: true, pinExplorer: true,
   showDownloads: true,
   showOtherWorkspaces: false,
@@ -57,17 +57,18 @@ function* elements(node) {
 }
 
 function fixture(section = "menubar", config = {}, save = async () => {}, galleryNative = {}) {
-  const states = [], refs = [], effects = [], timers = new Map(), calls = [], listeners = new Map();
-  let stateIndex = 0, refIndex = 0, nextTimer = 0, close;
+  const states = [], refs = [], effects = [], timers = new Map(), calls = [], listeners = new Map(), nativeEvents = new Map();
+  let settingsTarget = galleryNative.settingsTarget ?? null;
+  let stateIndex = 0, refIndex = 0, nextTimer = 0, now = 0, close;
   const loaded = { ...base, ...config };
   const gallery = section === "gallery";
   const weather = section === "weather";
   const weatherCalls = [];
-  const wallpaperCalls = [], wallpaperPreviews = [], clockPicks = [], mascotPreviews = [], iconPicks = [];
+  const wallpaperCalls = [], wallpaperPreviews = [], slideshowCalls = [], clockPicks = [], mascotPreviews = [], iconPicks = [];
   const browser = {
     addEventListener(event, callback) { assert.ok(!listeners.has(event)); listeners.set(event, callback); },
     removeEventListener(event) { listeners.delete(event); },
-    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay, due: now + delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
   };
   globalThis.window = browser;
@@ -89,9 +90,12 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   };
   const mocks = {
     "@tauri-apps/api/app": { getVersion: async () => "0.1.26" },
-    "@tauri-apps/api/event": { listen: async () => () => {} },
+    "@tauri-apps/api/event": { listen: async (event, callback) => {
+      nativeEvents.set(event, callback);
+      return () => nativeEvents.delete(event);
+    } },
     "@tauri-apps/api/window": { getCurrentWindow: () => nativeWindow },
-    "@tauri-apps/api/core": { invoke: async (command, args) => {
+    "@tauri-apps/api/core": { Channel: class { onmessage = () => {}; }, invoke: async (command, args) => {
       switch (command) {
         case "search_weather_cities": weatherCalls.push({ search: args.query, language: args.language }); return galleryNative.searchCities?.(args.query);
         case "locate_weather": weatherCalls.push("locate"); return galleryNative.locateWeather?.();
@@ -99,14 +103,22 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
         case "open_weather_location_settings": weatherCalls.push("privacy"); return;
         case "open_weather_attribution": weatherCalls.push("source"); return;
         case "get_config": return { ...loaded };
+        case "settings_target": { const target = settingsTarget; settingsTarget = null; return target; }
         case "get_autostart": return false;
+        case "windows_preferences": return { animations: true,
+          displays: typeof galleryNative.displays === "function" ? galleryNative.displays() : galleryNative.displays ?? [] };
+        case "wallpaper_preview": return galleryNative.preview?.() ?? null;
         case "initial_section": return galleryNative.section ?? null;
-        case "windows_preferences": return { animations: true };
-        case "wallpaper_preview": return null;
-        case "wallpaper_selection": return typeof galleryNative.selection === "function" ? galleryNative.selection() : galleryNative.selection ?? null;
-        case "apply_wallpaper": wallpaperCalls.push({ ...args }); return galleryNative.apply?.(args.id);
         case "menu_icon_preview": return null;
         case "pick_menu_icon": iconPicks.push({ ...args }); if (galleryNative.iconProblem) throw galleryNative.iconProblem; return galleryNative.icon ?? null;
+        case "wallpaper_selection": return typeof galleryNative.selection === "function" ? galleryNative.selection() : galleryNative.selection ?? null;
+        case "apply_wallpaper": wallpaperCalls.push({ ...args }); return galleryNative.apply?.(args.id);
+        case "wallpaper_slideshow": return typeof galleryNative.slideshow === "function" ? galleryNative.slideshow() : galleryNative.slideshow ?? { enabled: false, intervalMinutes: 4 };
+        case "set_wallpaper_slideshow": {
+          const { progress, ...request } = args;
+          slideshowCalls.push(request);
+          return galleryNative.setSlideshow?.(request, (value) => progress.onmessage(value)) ?? { ...request };
+        }
         case "pick_clock_target": clockPicks.push({ ...args }); return galleryNative.clockTarget ?? null;
         case "default_config": return { ...base, autoHide: false, smartHide: true };
         case "set_config": calls.push({ ...args.patch }); mascotPreviews.push(args.previewMascot ?? false); return save(args.patch);
@@ -118,7 +130,7 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   function load(filename) {
     if (modules.has(filename)) return modules.get(filename).exports;
     if (filename.endsWith(".json")) return JSON.parse(readFileSync(filename, "utf8"));
-    if (filename.endsWith(".jpg")) return `file:///${filename.replaceAll("\\", "/")}`;
+    if (/\.(jpg|webp|svg|png)$/.test(filename)) return `file:///${filename.replaceAll("\\", "/")}`;
     const module = { exports: {} };
     modules.set(filename, module);
     compiled.get(filename)((id) => {
@@ -140,9 +152,10 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   }
   function find(predicate) { const node = [...elements(render())].find(predicate); assert.ok(node); return node; }
   return {
-    calls, timers, render, module: (name) => load(path.join(source, name)), themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, clockPicks, mascotPreviews, iconPicks, weatherCalls,
+    calls, timers, render, module: (name) => load(path.join(source, name)), themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, slideshowCalls, clockPicks, mascotPreviews, iconPicks, weatherCalls,
     external(patch) { Object.assign(loaded, patch); },
     async focus() { listeners.get("focus")?.(); await settle(); },
+    async weatherTarget() { settingsTarget = "weather"; nativeEvents.get("settings-navigation")?.(); await settle(); },
     async mount() { render(); const cleanup = effects.map((effect) => effect()); await settle(); return () => cleanup.forEach((fn) => fn?.()); },
     change(label, value) { find((node) => node.props.label === label && typeof node.props.onChange === "function").props.onChange(value); },
     button(text) { find((node) => node.type === "button" && node.props.children === text).props.onClick(); },
@@ -150,9 +163,57 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
     submit() { find((node) => node.type === "form").props.onSubmit({ preventDefault() {} }); },
     body() { return gallery || weather ? render() : find((node) => node.props.className === "content-body"); },
     fire(delay) { for (const [id, timer] of [...timers]) if (timer.delay === delay) { timers.delete(id); timer.callback(); } },
+    async advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const next = [...timers].filter(([, timer]) => timer.due <= until).sort((a, b) => a[1].due - b[1].due)[0];
+        if (!next) break;
+        const [id, timer] = next;
+        now = timer.due; timers.delete(id); timer.callback(); await settle();
+      }
+      now = until;
+    },
     async close() { let prevented = false; await close({ preventDefault() { prevented = true; } }); return prevented; },
   };
 }
+
+test("desktop previews retry on focus and follow a changed Windows wallpaper", async () => {
+  let image = null;
+  let reads = 0;
+  const view = fixture("dock", {}, undefined, { preview: () => { reads++; return image; } });
+  const cleanup = await view.mount();
+  try {
+    assert.equal(reads, 1);
+    assert.ok(!renderToStaticMarkup(view.body()).includes("preview-wallpaper"));
+    image = "data:image/png;base64,FIRST";
+    await view.focus();
+    assert.ok(renderToStaticMarkup(view.body()).includes(image));
+    image = "data:image/png;base64,SECOND";
+    await view.focus();
+    const html = renderToStaticMarkup(view.body());
+    assert.ok(html.includes(image));
+    assert.ok(!html.includes("base64,FIRST"));
+    assert.equal(reads, 3);
+    assert.equal(view.timers.size, 0); // No polling while Settings is idle.
+  } finally { cleanup(); }
+});
+
+test("a pending desktop preview cannot overwrite a new wallpaper chosen in Settings", async () => {
+  let finish;
+  const view = fixture("appearance", {}, undefined, { preview: () => new Promise((resolve) => { finish = resolve; }) });
+  const cleanup = await view.mount();
+  try {
+    const gallery = [...elements(view.body())].find((node) => typeof node.props.onApplied === "function");
+    assert.ok(gallery);
+    const chosen = "data:image/png;base64,CHOSEN";
+    gallery.props.onApplied(chosen);
+    finish("data:image/png;base64,OLD");
+    await settle();
+    const html = renderToStaticMarkup(view.body());
+    assert.ok(html.includes(chosen));
+    assert.ok(!html.includes("base64,OLD"));
+  } finally { cleanup(); }
+});
 
 test("each section renders only its own controls, in every language and visibility state", () => {
   const markers = { appearance: "themeHint", dock: "size", windows: "genie", menubar: "menuBarShow", search: "searchEnabledHint", system: "autostart" };
@@ -164,14 +225,177 @@ test("each section renders only its own controls, in every language and visibili
       assert.doesNotMatch(html, /section\s*===|\)\s*:\s*section/);
       for (const [other, key] of Object.entries(markers)) {
         const escaped = renderToStaticMarkup(React.createElement("span", null, texts[language][key])).slice(6, -7);
-        assert.equal(html.includes(escaped), other === section, `${language}/${section}: ${other}`);
+        // A translated control label can also occur inside another section's hint.
+        assert.equal(html.includes(`>${escaped}<`), other === section, `${language}/${section}: ${other}`);
       }
       assert.equal(body.key, section, "navigation resets the scroll container");
     }
   }
 });
 
-const wallpaperButtons = (view) => [...elements(view.body())].filter((node) => node.type === "button" && "data-wallpaper-id" in node.props);
+// Address wallpaper choices by ID, independent of their visual column order.
+const wallpaperButtons = (view) => [...elements(view.body())].filter((node) => node.type === "button" && "data-wallpaper-id" in node.props).sort((a, b) => a.props["data-wallpaper-id"] - b.props["data-wallpaper-id"]);
+
+const rotationToggle = (view) => [...elements(view.body())].find((node) => node.props.label === texts.en.wallpaperAutomatic && typeof node.props.onChange === "function");
+
+test("rotation offers exactly 1 through 10 minutes and does not silently change an older Windows interval", async () => {
+  for (const language of Object.keys(texts)) {
+    const view = fixture("gallery", { language }, undefined, { slideshow: { enabled: true, intervalMinutes: 60 } });
+    await view.mount();
+    const selector = [...elements(view.body())].find((node) => node.props.label === texts[language].wallpaperInterval && typeof node.props.onChange === "function");
+    assert.deepEqual(selector.props.options.map((option) => option.value), Array.from({ length: 10 }, (_, index) => String(index + 1)));
+    assert.equal(texts[language].wallpaperIntervalOptions.length, 10);
+    assert.ok(selector.props.options.every((option) => option.label.length > 0));
+    assert.equal(selector.props.value, "", "an older interval must not be displayed as a different active interval");
+    assert.deepEqual(view.slideshowCalls, []);
+    view.change(texts[language].wallpaperInterval, "10");
+    await settle();
+    assert.deepEqual(view.slideshowCalls, [{ enabled: true, intervalMinutes: 10 }]);
+  }
+});
+
+test("gallery rotation reads Windows on entry and focus without starting timers or changing it", async () => {
+  let state = { enabled: true, intervalMinutes: 3 };
+  const view = fixture("gallery", {}, undefined, { slideshow: () => state });
+  assert.equal(rotationToggle(view).props.checked, undefined);
+  const cleanup = await view.mount();
+  assert.equal(rotationToggle(view).props.checked, true);
+  state = { enabled: false, intervalMinutes: 10 };
+  await view.focus();
+  assert.equal(rotationToggle(view).props.checked, false);
+  assert.deepEqual(view.slideshowCalls, []);
+  assert.deepEqual(view.wallpaperCalls, []);
+  assert.equal(view.timers.size, 0);
+  cleanup();
+});
+
+test("preparing rotation serializes rapid changes and only shows the confirmed system state", async () => {
+  let finish;
+  const view = fixture("gallery", {}, undefined, { setSlideshow: () => new Promise((resolve) => { finish = resolve; }) });
+  await view.mount();
+  view.change(texts.en.wallpaperAutomatic, true);
+  view.change(texts.en.wallpaperAutomatic, true);
+  await wallpaperButtons(view)[0].props.onClick();
+  assert.deepEqual(view.slideshowCalls, [{ enabled: true, intervalMinutes: 4 }]);
+  assert.deepEqual(view.wallpaperCalls, []);
+  assert.equal(rotationToggle(view).props.checked, false);
+  assert.equal(rotationToggle(view).props.disabled, true);
+  assert.ok(wallpaperButtons(view).every((button) => button.props.disabled));
+  finish({ enabled: true, intervalMinutes: 4 });
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, true);
+  assert.equal(rotationToggle(view).props.disabled, false);
+  assert.equal(view.timers.size, 0);
+});
+
+test("rotation failure reads back Windows and offers retry without pretending it was enabled", async () => {
+  let fail = true;
+  const view = fixture("gallery", {}, undefined, { setSlideshow: () => {
+    if (fail) throw new Error("offline");
+    return { enabled: true, intervalMinutes: 4 };
+  } });
+  await view.mount();
+  view.change(texts.en.wallpaperAutomatic, true);
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, false);
+  assert.equal(rotationToggle(view).props.disabled, false);
+  assert.ok(renderToStaticMarkup(view.body()).includes(texts.en.wallpaperSlideshowError));
+  fail = false;
+  view.button(texts.en.saveRetry);
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, true);
+  assert.equal(view.slideshowCalls.length, 2, "retry must repeat the failed operation");
+});
+
+test("a confirmed slideshow remains enabled when its auxiliary selection read fails", async () => {
+  const view = fixture("gallery", {}, undefined, {
+    selection: () => { throw new Error("selection unavailable during transition"); },
+  });
+  await view.mount();
+  view.change(texts.en.wallpaperAutomatic, true);
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, true);
+  assert.ok(!renderToStaticMarkup(view.body()).includes(texts.en.wallpaperSlideshowError));
+});
+
+test("a failed command recovered by native readback shows the actual state without a false error", async () => {
+  let state = { enabled: false, intervalMinutes: 10 };
+  const view = fixture("gallery", {}, undefined, {
+    slideshow: () => state,
+    setSlideshow: () => { state = { enabled: true, intervalMinutes: 10 }; throw new Error("late verification"); },
+  });
+  await view.mount();
+  view.change(texts.en.wallpaperAutomatic, true);
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, true);
+  assert.ok(!renderToStaticMarkup(view.body()).includes(texts.en.wallpaperSlideshowError));
+  assert.equal(view.slideshowCalls.length, 1);
+});
+
+test("gallery preparation reports verified image progress and ignores a finished operation's channel", async () => {
+  let finish, report;
+  const view = fixture("gallery", {}, undefined, { setSlideshow: (_, progress) => {
+    report = progress;
+    return new Promise((resolve) => { finish = resolve; });
+  } });
+  const cleanup = await view.mount();
+  view.change(texts.en.wallpaperAutomatic, true);
+  report({ completed: 12, total: 24 });
+  assert.ok(renderToStaticMarkup(view.body()).includes("12/24"));
+  finish({ enabled: true, intervalMinutes: 10 });
+  await settle();
+  report({ completed: 13, total: 24 });
+  assert.ok(!renderToStaticMarkup(view.body()).includes("13/24"));
+  assert.equal(view.timers.size, 0);
+  cleanup();
+});
+
+test("a manual gallery choice stops rotation and an interval change does not change the image", async () => {
+  let state = { enabled: true, intervalMinutes: 10 };
+  const view = fixture("gallery", {}, undefined, {
+    slideshow: () => state,
+    setSlideshow: (next) => state = next,
+    apply: () => { state = { enabled: false, intervalMinutes: 10 }; },
+  });
+  await view.mount();
+  view.change(texts.en.wallpaperInterval, "3");
+  await settle();
+  assert.deepEqual(view.slideshowCalls, [{ enabled: true, intervalMinutes: 3 }]);
+  assert.deepEqual(view.wallpaperCalls, []);
+  await wallpaperButtons(view)[2].props.onClick();
+  assert.deepEqual(view.wallpaperCalls, [{ id: 3 }]);
+  assert.equal(rotationToggle(view).props.checked, false);
+});
+
+test("an unavailable system read keeps rotation unknown and recovers with the retry button", async () => {
+  let fail = true;
+  const view = fixture("gallery", {}, undefined, { slideshow: () => {
+    if (fail) throw new Error("COM unavailable");
+    return { enabled: false, intervalMinutes: 3 };
+  } });
+  await view.mount();
+  assert.equal(rotationToggle(view).props.checked, undefined);
+  assert.ok(renderToStaticMarkup(view.body()).includes(texts.en.wallpaperSlideshowError));
+  fail = false;
+  view.button(texts.en.saveRetry);
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, false);
+  assert.ok(!renderToStaticMarkup(view.body()).includes(texts.en.wallpaperSlideshowError));
+  assert.deepEqual(view.slideshowCalls, []);
+});
+
+test("a late rotation snapshot cannot override a newer manual wallpaper choice", async () => {
+  let finish;
+  let reads = 0;
+  const view = fixture("gallery", {}, undefined, { slideshow: () => ++reads === 1
+    ? new Promise((resolve) => { finish = resolve; })
+    : { enabled: false, intervalMinutes: 3 } });
+  await view.mount();
+  await wallpaperButtons(view)[2].props.onClick();
+  finish({ enabled: true, intervalMinutes: 10 });
+  await settle();
+  assert.equal(rotationToggle(view).props.checked, false);
+});
 
 test("the gallery bundles only offline previews and appears only inside Appearance", () => {
   for (const language of Object.keys(texts)) {
@@ -260,16 +484,17 @@ test("retired Windows status-item overrides expose no controls and create no sav
     try {
       const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
       assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow,
-        texts[language].menuBarAllDisplays,
         texts[language].menuBarMusic, texts[language].aiUsage,
         texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
-        texts[language].menuBarNotifications, texts[language].menuBarCircle, texts[language].menuBarIconAnimation,
+        texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
+        texts[language].menuBarDimInactive, texts[language].islandHoverExpand, texts[language].musicVisualizer,
+        texts[language].menuBarCircle, texts[language].menuBarIconAnimation,
         texts[language].menuBarCircleMenu,
         texts[language].trayMenu,
         texts[language].menuBarDynamicArrow, texts[language].networkMenu, texts[language].menuBarCalendar,
         texts[language].controlCenter,
         ...TILE_KEYS.map((key) => texts[language][key])]);
-      view.fire(60);
+      view.fire(32);
       await settle();
       assert.deepEqual(view.calls, []);
       assert.equal(await view.close(), false);
@@ -287,16 +512,16 @@ test("menu bar extras start on and each saves only its own choice", async () => 
       const text = texts.en[key === "calendar" ? "menuBarCalendar" : key];
       assert.equal(checked(text), true, key);
       view.change(text, false);
-      view.fire(60);
+      view.fire(32);
       await settle();
       assert.deepEqual(view.calls.at(-1), { [key]: false });
     }
     const tiles = () => view.calls.at(-1).controlCenterTiles;
     view.change(texts.en.tileCalculator, false);
-    view.fire(60);
+    view.fire(32);
     await settle();
     view.change(texts.en.tileTimer, false);
-    view.fire(60);
+    view.fire(32);
     await settle();
     // A second choice keeps the first.
     assert.equal(tiles().calculator, false);
@@ -321,12 +546,12 @@ test("the menu bar icon starts as the ring and a refused picture says why withou
     const rules = () => renderToStaticMarkup(view.body());
     assert.ok(rules().includes("up to 1 MB"), "the size and format rules are shown");
     view.change(texts.en.menuBarIconStyle, "custom");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { menuBarIcon: "custom" });
     choose();
     await settle();
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { menuBarIconFile: native.icon });
     const saved = view.calls.length;
@@ -336,7 +561,7 @@ test("the menu bar icon starts as the ring and a refused picture says why withou
       await settle();
       assert.ok(rules().includes(texts.en[key]), code);
     }
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(view.calls.length, saved);
     assert.equal(view.iconPicks.at(-1).current, native.icon);
@@ -353,7 +578,7 @@ test("the calendar's week can start on a chosen day, which saves on its own", as
     // With the calendar on, it is what the clock is said to open.
     assert.ok(renderToStaticMarkup(view.body()).includes(texts.en.clockTargetCalendar));
     view.change(texts.en.weekStart, "sunday");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ calendarWeekStart: "sunday" }]);
   } finally { unmount(); }
@@ -372,14 +597,14 @@ test("the notifications button is opt-in and the clock target can be chosen and 
     assert.match(markup(), new RegExp(texts.en.clockTargetDefault));
     assert.doesNotMatch(markup(), new RegExp(texts.en.clockTargetReset));
     view.change(texts.en.menuBarNotifications, true);
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(bell(), true);
     assert.deepEqual(view.calls, [{ menuBarNotifications: true }]);
 
     view.button(texts.en.clockTargetChoose);
     await settle();
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.clockPicks, [{ current: null, apps: texts.en.clockTargetApps, all: texts.en.clockTargetAllFiles }]);
     assert.deepEqual(view.calls.at(-1), { menuBarClockTarget: picked });
@@ -389,13 +614,13 @@ test("the notifications button is opt-in and the clock target can be chosen and 
     native.clockTarget = null;
     view.button(texts.en.clockTargetChoose);
     await settle();
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(view.calls.length, 2);
     assert.equal(view.clockPicks.at(-1).current, picked);
 
     view.button(texts.en.clockTargetReset);
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { menuBarClockTarget: null });
     assert.match(markup(), new RegExp(texts.en.clockTargetDefault));
@@ -410,19 +635,19 @@ test("other workspaces are opt-in and save without changing other window prefere
   try {
     assert.equal(checked(), false);
     view.change(texts.en.showOtherWorkspaces, true);
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(checked(), true);
     assert.deepEqual(view.calls, [{ showOtherWorkspaces: true }]);
     view.change(texts.en.showOtherWorkspaces, false);
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(checked(), false);
     assert.deepEqual(view.calls.at(-1), { showOtherWorkspaces: false });
   } finally { unmount(); }
 });
 
-test("one native dropdown preserves legacy modes and saves exclusive choices atomically", async () => {
+test("one choice of three pictures preserves legacy modes and saves exclusive choices atomically", async () => {
   const modes = [
     [false, false, "visible"], [true, false, "automatic"],
     [false, true, "intelligent"], [true, true, "automatic"],
@@ -440,15 +665,14 @@ test("one native dropdown preserves legacy modes and saves exclusive choices ato
       assert.ok(!controls.some((node) => node.props.label === texts[language].dockHidingMode && "checked" in node.props));
       for (const mode of ["intelligent", "automatic", "visible"]) {
         view.change(texts[language].dockHidingMode, mode);
-        view.fire(60);
+        view.fire(32);
         await settle();
         assert.equal(selector().props.value, mode);
         assert.deepEqual(view.calls.at(-1), { autoHide: mode === "automatic", smartHide: mode === "intelligent" });
         const html = renderToStaticMarkup(view.body());
-        assert.ok(html.includes('<select class="select-control"'));
-        const selectedOption = html.match(new RegExp(`<option[^>]*value="${mode}"[^>]*>`));
-        assert.ok(selectedOption?.[0].includes('selected=""'));
-        assert.ok(!html.includes('preview-hiding'));
+        // One radio group, each mode drawn rather than described.
+        assert.equal(html.match(/data-target="dock"/g)?.length, 3);
+        assert.ok(html.includes(`checked="" value="${mode}"`));
       }
     } finally { unmount(); }
   }
@@ -461,7 +685,7 @@ test("reset selects the new intelligent default without changing pinned apps", a
     view.button(texts.en.resetButton);
     view.button(texts.en.resetConfirm);
     await settle();
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(view.calls.at(-1).autoHide, false);
     assert.equal(view.calls.at(-1).smartHide, true);
@@ -469,7 +693,7 @@ test("reset selects the new intelligent default without changing pinned apps", a
   } finally { unmount(); }
 });
 
-test("the mascot is Claude's crab unless the cat is chosen, and only while it is on", async () => {
+test("Santa is the default mascot, all saved choices stay available, and the picker follows visibility", async () => {
   const picker = (view) => [...elements(view.body())].find((node) =>
     node.props.label === texts.en.mascotCharacter && "value" in node.props);
   const off = fixture("dock", { mascot: false, mascotCharacter: undefined });
@@ -483,21 +707,22 @@ test("the mascot is Claude's crab unless the cat is chosen, and only while it is
   const view = fixture("dock", { mascot: true, mascotCharacter: undefined });
   const unmount = await view.mount();
   try {
-    assert.equal(picker(view).props.value, "crab");
-    assert.deepEqual(picker(view).props.options.map((option) => option.value), ["crab", "cat", "fox", "capybara", "mochi", "girl"]);
+    assert.equal(picker(view).props.value, "santa");
+    assert.deepEqual(picker(view).props.options.map((option) => option.value), ["santa", "crab", "cat", "fox", "capybara", "mochi", "girl"]);
     // The break reminder is off unless chosen.
     const reminder = [...elements(view.body())].find((node) =>
       node.props.label === texts.en.mascotBreak && "checked" in node.props);
     assert.equal(reminder.props.checked, false);
     const companion = [...elements(view.body())].find((node) =>
       node.props.label === texts.en.mascotAlwaysVisible && "checked" in node.props);
-    assert.equal(companion.props.checked, false);
+    // On by default, as in the dock.
+    assert.equal(companion.props.checked, true);
     view.change(texts.en.mascotCharacter, "cat");
-    view.change(texts.en.mascotAlwaysVisible, true);
+    view.change(texts.en.mascotAlwaysVisible, false);
     view.change(texts.en.mascotBreak, true);
-    view.fire(60);
+    view.fire(32);
     await settle();
-    assert.deepEqual(view.calls, [{ mascotCharacter: "cat", mascotAlwaysVisible: true, mascotBreakReminder: true }]);
+    assert.deepEqual(view.calls, [{ mascotCharacter: "cat", mascotAlwaysVisible: false, mascotBreakReminder: true }]);
   } finally { unmount(); }
 });
 
@@ -507,17 +732,17 @@ test("mascot selections and reselects request one preview of the latest choice o
   try {
     assert.deepEqual(view.mascotPreviews, [], "opening Settings must not play a preview");
     view.change(texts.en.mascotCharacter, "cat");
-    view.change(texts.en.mascotCharacter, "fox");
-    view.fire(60); await settle();
-    assert.deepEqual(view.calls, [{ mascotCharacter: "fox" }]);
+    view.change(texts.en.mascotCharacter, "santa");
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ mascotCharacter: "santa" }]);
     assert.deepEqual(view.mascotPreviews, [true]);
     const picker = [...elements(view.body())].find((node) =>
       node.props.label === texts.en.mascotCharacter && "onReselect" in node.props);
-    picker.props.onReselect("fox");
-    view.fire(60); await settle();
+    picker.props.onReselect("santa");
+    view.fire(32); await settle();
     assert.deepEqual(view.mascotPreviews, [true, true]);
     view.change(texts.en.mascotBreak, true);
-    view.fire(60); await settle();
+    view.fire(32); await settle();
     assert.deepEqual(view.mascotPreviews, [true, true, false]);
   } finally { unmount(); }
 });
@@ -530,10 +755,10 @@ test("a failed mascot save retries its preview with the newer selected character
   const unmount = await view.mount();
   try {
     view.change(texts.en.mascotCharacter, "cat");
-    view.fire(60); await settle();
+    view.fire(32); await settle();
     fail = false;
     view.change(texts.en.mascotCharacter, "girl");
-    view.fire(60); await settle();
+    view.fire(32); await settle();
     assert.deepEqual(view.calls, [{ mascotCharacter: "cat" }, { mascotCharacter: "girl" }]);
     assert.deepEqual(view.mascotPreviews, [true, true]);
   } finally { unmount(); }
@@ -548,9 +773,25 @@ test("menu bar visibility is one choice of three, like the dock's", async () => 
     assert.equal(select.props.value, "visible");
     view.change(texts.en.menuBarHidingMode, "intelligent");
     view.change(texts.en.menuBarHidingMode, "automatic");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ menuBarAutoHide: true, menuBarSmartHide: false }]);
+  } finally { unmount(); }
+});
+
+test("continuous slider movement reaches the Dock before dragging stops", async () => {
+  const view = fixture("dock");
+  const unmount = await view.mount();
+  try {
+    for (let size = 49; size <= 80; size++) {
+      view.change(texts.en.size, size);
+      await view.advance(10);
+      if (size === 60) assert.ok(view.calls.length >= 2, "continuous input must not postpone every save");
+    }
+    await view.advance(60);
+    assert.equal(view.calls.at(-1).iconSize, 80);
+    assert.ok(view.calls.length < 32, "coalesce intermediate values instead of writing every input");
+    assert.equal(view.timers.size, 0, "no periodic work after dragging ends");
   } finally { unmount(); }
 });
 
@@ -560,12 +801,16 @@ test("failed writes remain retryable and prevent closing until saved", async () 
   const unmount = await view.mount();
   try {
     view.change(texts.en.menuBarMusic, false);
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.equal(await view.close(), true);
     assert.equal(view.calls.length, 2);
     assert.ok(renderToStaticMarkup(view.body()).includes(texts.en.saveError));
+    assert.ok(renderToStaticMarkup(view.body()).includes("disk busy"));
+    assert.ok(renderToStaticMarkup(view.body()).includes("<details>"), "technical details stay collapsed");
     fail = false;
+    view.button(texts.en.saveRetry);
+    await settle();
     assert.equal(await view.close(), false);
     assert.deepEqual(view.calls, Array(3).fill({ menuBarMusic: false }));
     assert.ok(!renderToStaticMarkup(view.body()).includes(texts.en.saveError));
@@ -579,11 +824,11 @@ test("a queued newer choice wins over an earlier failed write", async () => {
   const unmount = await view.mount();
   try {
     view.change(texts.en.menuBarMusic, false);
-    view.fire(60);
+    view.fire(32);
     await settle();
     view.change(texts.en.menuBarMusic, true);
     view.change(texts.en.aiUsage, false);
-    view.fire(60);
+    view.fire(32);
     rejectFirst(new Error("disk busy"));
     await settle();
     assert.deepEqual(view.calls, [{ menuBarMusic: false }, { menuBarMusic: true, aiUsage: false }]);
@@ -606,6 +851,57 @@ test("confirming reset cancels its old confirmation timer", async () => {
   } finally { unmount(); }
 });
 
+test("Dock display and edge distance choices save independently and allow 24px icons", async () => {
+  const displays = [
+    { id: "monitor-a", name: "Panel", width: 1920, height: 1080, primary: true },
+    { id: "monitor-b", name: "External", width: 2560, height: 1440, primary: false },
+  ];
+  const view = fixture("dock", { dockMonitor: null, dockEdgeGap: 8 }, undefined, { displays });
+  const cleanup = await view.mount();
+  try {
+    const html = renderToStaticMarkup(view.body());
+    assert.ok(html.includes("External"));
+    assert.ok(html.includes('min="24"'));
+    view.change(texts.en.dockMonitor, "monitor-b");
+    view.change(texts.en.dockEdgeGap, 32);
+    view.change(texts.en.size, 24);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls, [{ dockAllDisplays: false, dockMonitor: "monitor-b", dockEdgeGap: 32, iconSize: 24 }]);
+    view.change(texts.en.dockMonitor, "");
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls.at(-1), { dockAllDisplays: false, dockMonitor: null });
+  } finally { cleanup(); }
+});
+
+test("a disconnected Dock display stays selected and refreshes only on focus", async () => {
+  let connected = [];
+  let reads = 0;
+  const view = fixture("dock", { dockMonitor: "monitor-b", dockEdgeGap: 8 }, undefined,
+    { displays: () => { reads++; return connected; } });
+  const cleanup = await view.mount();
+  try {
+    assert.ok(renderToStaticMarkup(view.body()).includes(texts.en.dockMonitorDisconnected));
+    connected = [{ id: "MONITOR-B", name: "External", width: 2560, height: 1440, primary: true }];
+    await view.focus();
+    const html = renderToStaticMarkup(view.body());
+    assert.ok(!html.includes(texts.en.dockMonitorDisconnected));
+    const select = [...elements(view.body())].find((node) => node.props.label === texts.en.dockMonitor && node.props.options);
+    assert.equal(select?.props.value, "MONITOR-B");
+    assert.deepEqual(view.calls, []);
+    assert.equal(reads, 2);
+    assert.equal(view.timers.size, 0);
+  } finally { cleanup(); }
+});
+
+test("missing dock animation speed defaults to fast", async () => {
+  const view = fixture("dock", { autoHide: true, dockAutoHideSpeed: undefined });
+  const unmount = await view.mount();
+  try {
+    const speed = [...elements(view.body())].find((node) => node.props.label === texts.en.dockAutoHideSpeed && "value" in node.props);
+    assert.equal(speed.props.value, "fast");
+  } finally { unmount(); }
+});
+
 test("dock choices save only the selected preferences and preserve icon size", async () => {
   const view = fixture("dock", { autoHide: true, iconSize: 64 });
   const unmount = await view.mount();
@@ -616,7 +912,7 @@ test("dock choices save only the selected preferences and preserve icon size", a
     view.change(texts.en.showDownloads, false);
     view.change(texts.en.dockDensity, "compact");
     view.change(texts.en.dockAutoHideSpeed, "fast");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ showStart: false, pinExplorer: false, showTrash: false, showDownloads: false,
       dockDensity: "compact", dockAutoHideSpeed: "fast" }]);
@@ -667,7 +963,7 @@ test("the theme picker offers every theme with a preview, saves only the choice 
   try {
     assert.deepEqual(view.themes, [null], "automatic follows Windows");
     view.change(texts.en.theme, "frosted");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ appearance: "frosted" }]);
     // An old file without the setting reads as automatic.
@@ -711,7 +1007,7 @@ test("Liquid Glass replaces Aurora and previews both palettes for the dock and m
   const unmount = await view.mount();
   try {
     view.change(texts.en.theme, "liquidGlass");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ appearance: "liquidGlass" }]);
     assert.ok(view.themes.every((theme) => theme === null));
@@ -734,7 +1030,7 @@ test("the menu bar shares the dock theme until given its own, which saves on its
   const unmount = await view.mount();
   try {
     view.change(texts.en.menuBarThemeSame, false);
-    view.fire(60);
+    view.fire(32);
     await settle();
     // Starts from the dock's theme: nothing changes until another is picked.
     assert.deepEqual(view.calls, [{ menuBarAppearance: "liquidGlass" }]);
@@ -742,16 +1038,16 @@ test("the menu bar shares the dock theme until given its own, which saves on its
     assert.ok(nodes.find((node) => node.props.label === texts.en.themeDock && node.props.options));
     assert.equal(nodes.find((node) => node.props.label === texts.en.menuBarTheme && "open" in node.props).props.open, true);
     view.change(texts.en.menuBarTheme, "dark");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { menuBarAppearance: "dark" });
     // The dock's picker still saves only the dock's theme.
     view.change(texts.en.themeDock, "light");
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { appearance: "light" });
     view.change(texts.en.menuBarThemeSame, true);
-    view.fire(60);
+    view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { menuBarAppearance: null });
   } finally { unmount(); }
@@ -789,17 +1085,17 @@ test("language uses one dropdown and changing it preserves other preferences", a
     const html = renderToStaticMarkup(control);
     assert.match(html, /<select /);
     assert.doesNotMatch(html, /radiogroup/);
-    assert.equal((html.match(/<option /g) ?? []).length, 9);
+    assert.equal((html.match(/<option /g) ?? []).length, Object.keys(texts).length + 1);
     for (const other of Object.keys(texts)) {
       view.change(texts[language].language, other);
-      view.fire(60); await settle();
+      view.fire(32); await settle();
       assert.deepEqual(view.calls.at(-1), { language: other });
       const root = view.render();
       assert.equal(root.props.lang, other);
       assert.equal(root.props.dir, other === "ar" ? "rtl" : "ltr");
       // Return through the current locale's control, not a stale label.
       view.change(texts[other].language, language);
-      view.fire(60); await settle();
+      view.fire(32); await settle();
     }
   }
 });
@@ -808,7 +1104,7 @@ test("search settings save the whole search group and leave the dock's alone", a
   const view = fixture("search");
   const search = () => [...elements(view.body())].find((node) => node.props.search && node.props.onChange);
   search().props.onChange({ maxRows: 6 });
-  view.fire(60); await settle();
+  view.fire(32); await settle();
   assert.deepEqual(view.calls.at(-1), { search: { ...base.search, maxRows: 6 } });
 });
 
@@ -817,7 +1113,7 @@ test("reset keeps the folders and keywords the user added to search", async () =
   const view = fixture("system", { search: added });
   view.button(texts.en.resetButton);
   view.button(texts.en.resetConfirm);
-  await settle(); view.fire(60); await settle();
+  await settle(); view.fire(32); await settle();
   const saved = view.calls.at(-1).search;
   assert.equal(saved.width, base.search.width);
   assert.deepEqual(saved.folders, added.folders);
@@ -854,7 +1150,88 @@ test("a recorded shortcut needs Ctrl, Alt or Win and a nameable key", () => {
   assert.equal(keywordFrom("in:", "https://a.com/{query}"), null);
 });
 
-test("weather is opt-in and ignores a late location after disabling", async () => {
+test("weather navigation reaches its controls in new and already open Settings without enabling a disabled preference", async () => {
+  for (const initial of [false, true]) {
+    const view = fixture("appearance", { weather: false }, undefined, { settingsTarget: initial ? "weather" : null });
+    const unmount = await view.mount();
+    try {
+      if (!initial) await view.weatherTarget();
+      const html = renderToStaticMarkup(view.body());
+      assert.ok(html.includes('id="weather-settings"'));
+      assert.ok(html.includes(texts.en.weatherShow));
+      assert.deepEqual(view.calls, []);
+    } finally { unmount(); }
+  }
+});
+
+test("weather temperature dropdown saves only the unit without location or network calls", async () => {
+  for (const language of Object.keys(texts)) {
+    const view = fixture("weather", { language, weather: true, weatherLocationMode: "city" });
+    const unmount = await view.mount();
+    try {
+      const picker = [...elements(view.body())].find((node) => node.props.label === texts[language].weatherTemperatureUnit && "options" in node.props);
+      assert.equal(picker.props.value, "celsius");
+      assert.deepEqual(picker.props.options.map((o) => o.value), ["celsius", "fahrenheit"]);
+      assert.match(renderToStaticMarkup(picker), /<select /);
+      view.change(texts[language].weatherTemperatureUnit, "fahrenheit");
+      assert.deepEqual(view.calls, [{ weatherTemperatureUnit: "fahrenheit" }]);
+      assert.equal([...elements(view.body())].find((node) => node.props.label === texts[language].weatherTemperatureUnit && "options" in node.props).props.value, "fahrenheit");
+      assert.deepEqual(view.weatherCalls, []);
+      assert.equal(view.timers.size, 0);
+    } finally { unmount(); }
+  }
+});
+
+test("enabled-by-default weather obtains its first automatic fix once without timers", async () => {
+  const fix = { latitudeE2: -1363, longitudeE2: -7288, updatedAt: Math.floor(Date.now()/1000) };
+  const city = { label: "Abancay", latitudeE2: fix.latitudeE2, longitudeE2: fix.longitudeE2 };
+  const view = fixture("weather", { weather: true }, undefined, { locateWeather: async () => ({ ...fix, city }) });
+  const unmount = await view.mount();
+  try {
+    assert.deepEqual(view.weatherCalls, ["locate"]);
+    assert.deepEqual(view.calls, [{ weatherLocation: fix, weatherAutoCity: city }]);
+    assert.equal(view.timers.size, 0);
+  } finally { unmount(); }
+});
+
+test("weather waits for a foreground window before requesting its first location", async () => {
+  const previousDocument = globalThis.document;
+  let focused = false;
+  globalThis.document = { hasFocus: () => focused };
+  const fix = { latitudeE2: -1363, longitudeE2: -7288, updatedAt: Math.floor(Date.now()/1000) };
+  const view = fixture("weather", { weather: true }, undefined, { locateWeather: async () => fix });
+  const unmount = await view.mount();
+  try {
+    assert.deepEqual(view.weatherCalls, []);
+    focused = true;
+    await view.focus();
+    await view.focus();
+    assert.deepEqual(view.weatherCalls, ["locate"]);
+    assert.deepEqual(view.calls, [{ weatherLocation: fix, weatherAutoCity: null }]);
+    assert.equal(view.timers.size, 0);
+  } finally {
+    unmount();
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test("a location read blocked by initial focus retries on focus but never repeats denied consent", async () => {
+  let attempts = 0;
+  const view = fixture("weather", { weather: true }, undefined, { locateWeather: async () => { throw ++attempts === 1 ? "focus" : "denied"; } });
+  const unmount = await view.mount();
+  try {
+    assert.deepEqual(view.weatherCalls, ["locate"]);
+    await view.focus();
+    assert.deepEqual(view.weatherCalls, ["locate", "locate"]);
+    await view.focus();
+    assert.equal(attempts, 2);
+    assert.equal(view.timers.size, 0);
+    assert.ok(renderToStaticMarkup(view.body()).includes(texts.en.weatherDenied));
+  } finally { unmount(); }
+});
+
+test("disabled weather ignores a late location after disabling", async () => {
   let resolve;
   const view = fixture("weather", {}, undefined, { locateWeather: () => new Promise((done) => { resolve = done; }) });
   const unmount = await view.mount();
@@ -1032,4 +1409,80 @@ test("old automatic fixes without city names are resolved once and failures keep
     assert.equal(view.weatherCalls.length, 1);
     assert.equal(view.timers.size, 0);
   } finally { unmount(); }
+});
+
+
+test("display app scope is a Dock dropdown independent of mirror and workspace preferences", async () => {
+  const view = fixture("dock", { dockApps: undefined, dockAllDisplays: true, showOtherWorkspaces: true });
+  const cleanup = await view.mount();
+  const selector = () => [...elements(view.body())].find((node) => node.props.label === texts.en.dockApps && "options" in node.props);
+  try {
+    assert.equal(selector().props.value, "all");
+    assert.deepEqual(selector().props.options.map((option) => option.value), ["all", "display"]);
+    const placement = [...elements(view.body())].find((node) => node.props.label === texts.en.dockMonitor && node.props.options);
+    assert.equal(placement.props.options.find((option) => option.value === placement.props.value).label, texts.en.dockMonitorAll);
+    for (const choice of ["display", "all"]) {
+      view.change(texts.en.dockApps, choice);
+      view.fire(32);
+      await settle();
+      assert.equal(selector().props.value, choice);
+      assert.deepEqual(view.calls.at(-1), { dockApps: choice });
+    }
+    for (const section of ["appearance", "windows", "menubar", "system"]) {
+      assert.ok(![...elements(fixture(section).body())].some((node) => node.props.label === texts.en.dockApps));
+    }
+  } finally { cleanup(); }
+});
+
+
+test("one placement dropdown replaces the mirror toggle and saves compatible choices atomically", async () => {
+  const displays = [
+    { id: "monitor-a", name: "Primary", width: 1920, height: 1080, primary: true },
+    { id: "monitor-b", name: "External", width: 2560, height: 1440, primary: false },
+  ];
+  for (const language of Object.keys(texts)) {
+    const t = texts[language];
+    const view = fixture("dock", { language, dockMonitor: "monitor-b", dockAllDisplays: true,
+      dockApps: "display", showOtherWorkspaces: true, menuBarAllDisplays: false }, undefined, { displays });
+    const cleanup = await view.mount();
+    const placement = () => [...elements(view.body())].filter((node) => node.props.label === t.dockMonitor && node.props.onChange);
+    try {
+      assert.equal(placement().length, 1);
+      assert.ok(!("checked" in placement()[0].props), "one selector, no competing toggle");
+      const all = placement()[0].props.options.find((option) => option.label === t.dockMonitorAll).value;
+      assert.equal(placement()[0].props.value, all);
+      assert.equal(view.calls.length, 0, "existing settings are never normalized on mount");
+      view.change(t.dockMonitor, "monitor-a");
+      view.fire(32); await settle();
+      assert.deepEqual(view.calls.at(-1), { dockAllDisplays: false, dockMonitor: "monitor-a" });
+      view.change(t.dockMonitor, all);
+      view.fire(32); await settle();
+      assert.deepEqual(view.calls.at(-1), { dockAllDisplays: true }, "all displays preserves the remembered monitor");
+      assert.equal(placement()[0].props.value, all);
+      view.change(t.dockMonitor, "");
+      view.fire(32); await settle();
+      assert.deepEqual(view.calls.at(-1), { dockAllDisplays: false, dockMonitor: null });
+      const selectors = [...elements(view.body())].filter((node) => node.props.options);
+      const locationIndex = selectors.findIndex((node) => node.props.label === t.dockMonitor);
+      assert.equal(selectors[locationIndex + 1].props.label, t.dockApps, "related choices stay adjacent");
+      assert.equal(selectors[locationIndex + 1].props.value, "display");
+      assert.ok(view.calls.every((change) => Object.keys(change).every((key) => ["dockMonitor", "dockAllDisplays"].includes(key))));
+    } finally { cleanup(); }
+  }
+});
+
+test("the app display filter hides for one screen unless a saved local choice needs to stay editable", async () => {
+  const one = [{ id: "a", name: "Panel", width: 1920, height: 1080, primary: true }];
+  for (const [displays, dockApps, visible] of [[one, undefined, false], [one, "all", false], [one, "display", true],
+    [[...one, { ...one[0], id: "b" }], "all", true], [[], "all", true]]) {
+    const view = fixture("dock", { dockApps }, undefined, { displays });
+    const cleanup = await view.mount();
+    try {
+      const selector = [...elements(view.body())].find((node) => node.props.label === texts.en.dockApps && node.props.onChange);
+      assert.equal(Boolean(selector), visible);
+      if (dockApps === "display") assert.equal(selector.props.value, "display");
+      assert.deepEqual(view.calls, []);
+      assert.equal(view.timers.size, 0, "no monitor polling introduced");
+    } finally { cleanup(); }
+  }
 });

@@ -2,6 +2,7 @@
 
 mod cache;
 mod catalog;
+pub(crate) mod slideshow;
 
 use catalog::entry;
 
@@ -113,7 +114,11 @@ pub async fn wallpaper_selection() -> Result<Option<u8>, String> {
                 return Ok(None);
             }
             let path = unsafe { text.0.to_string() }.map_err(|error| error.to_string())?;
-            Ok(selected_path(&root, Path::new(&path)))
+            Ok(selected_path(&root, Path::new(&path)).or_else(|| {
+                slideshow::gallery_dir()
+                    .ok()
+                    .and_then(|root| selected_path(&root, Path::new(&path)))
+            }))
         })
     })
     .await
@@ -138,32 +143,42 @@ pub async fn apply_wallpaper(id: u8) -> Result<(), String> {
     let guard = ApplyGuard::acquire()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        apply_at(id, &cache_dir()?, cache::download, |path| {
-            let path = HSTRING::from(path.as_os_str());
-            // The gallery applies one image to the entire desktop. Use the
-            // persisted system setting and its normal shell notification:
-            // SetWallpaper(NULL) can return while DWM still samples the old
-            // wallpaper. This runs on a blocking worker, never the UI thread.
-            // SAFETY: SPI_SETDESKWALLPAPER reads the live, NUL-terminated path;
-            // the Win32 signature uses PVOID but does not modify that string.
-            unsafe {
-                SystemParametersInfoW(
-                    SPI_SETDESKWALLPAPER,
-                    0,
-                    Some(path.as_ptr().cast_mut().cast()),
-                    SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-                )
-            }
-            .map_err(|error| error.to_string())
-        })?;
-        // The compositor's material keys do not include the wallpaper. Notify
-        // only after the system operation, rather than waiting for a later
-        // theme/colorization broadcast (which need not happen).
+        let persistent = slideshow::gallery_dir()?;
+        apply_at(
+            id,
+            &cache_dir()?,
+            |asset, output| {
+                if cache::copy_cached(asset, &persistent, output)? {
+                    return Ok(());
+                }
+                cache::download(asset, output)
+            },
+            set_static,
+        )?;
         muelle_shell::dock_link::notify_wallpaper_changed();
         Ok(())
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn set_static(path: &Path) -> Result<(), String> {
+    let path = HSTRING::from(path.as_os_str());
+    // The gallery applies one image to the entire desktop. Use the
+    // persisted system setting and its normal shell notification:
+    // SetWallpaper(NULL) can return while DWM still samples the old
+    // wallpaper. This runs on a blocking worker, never the UI thread.
+    // SAFETY: SPI_SETDESKWALLPAPER reads the live, NUL-terminated path;
+    // the Win32 signature uses PVOID but does not modify that string.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(path.as_ptr().cast_mut().cast()),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

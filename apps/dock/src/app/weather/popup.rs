@@ -22,6 +22,7 @@ impl App {
             scale: stage.scale,
             look: stage.key.look,
             language: card.key.language,
+            temperature_unit: card.key.temperature_unit,
             revision: card.key.revision,
             hour: now() / 3600,
             has_data: self.weather.service.cached(Instant::now()).is_some(),
@@ -42,6 +43,7 @@ impl App {
             context.language,
             now(),
             Status {
+                temperature_unit: context.temperature_unit,
                 stale: cache.as_ref().is_some_and(|c| c.stale),
                 has_location: self.config.weather_coordinates().is_some(),
                 failed: self.weather.failed,

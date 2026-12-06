@@ -20,11 +20,11 @@ const makerLinks = [
   { label: "Crafter Station profile", href: author.profile },
 ];
 
-const facts = [
+const facts: { label: string; value: string; href?: string }[] = [
   { label: "License", value: site.license },
   { label: "Written in", value: "Rust" },
   { label: "Runs on", value: "Windows 10 and 11" },
-  { label: "Current version", value: `v${site.version}` },
+  { label: "Current version", value: "Latest release", href: `${site.releases}/latest` },
 ];
 
 const schema = [
@@ -158,7 +158,7 @@ const schema = [
             facts.map((fact) => (
               <div>
                 <dt>{fact.label}</dt>
-                <dd>{fact.value}</dd>
+                <dd>{fact.href ? <a href={fact.href}>{fact.value}</a> : fact.value}</dd>
               </div>
             ))
           }

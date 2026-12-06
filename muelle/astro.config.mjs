@@ -2,6 +2,14 @@
 import { defineConfig, fontProviders } from "astro/config";
 import sitemap from "@astrojs/sitemap";
 import tailwindcss from "@tailwindcss/vite";
+import { readFileSync } from "node:fs";
+
+// Resolve once at build time; client previews never read repository files.
+const manifest = readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8");
+const appVersion = manifest
+  .match(/^\[workspace\.package\]\s*\r?\n([\s\S]*?)(?=^\[|$(?![\s\S]))/m)?.[1]
+  .match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1];
+if (!appVersion) throw new Error("Missing stable workspace.package.version in Cargo.toml");
 
 export default defineConfig({
   // Feeds the canonical URLs and the sitemap. Keep in sync with `site.url`.
@@ -10,6 +18,7 @@ export default defineConfig({
   integrations: [sitemap({ filter: (page) => !page.endsWith("/404") })],
   vite: {
     plugins: [tailwindcss()],
+    define: { "import.meta.env.PUBLIC_APP_VERSION": JSON.stringify(appVersion) },
   },
   fonts: [
     {

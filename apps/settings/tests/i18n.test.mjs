@@ -16,13 +16,31 @@ test("automatic language resolves supported Windows regional locales and falls b
     ["es-PE", "es"], ["en-GB", "en"], ["fr-CA", "fr"], ["zh-Hans-CN", "zh"],
     ["hi-IN", "hi"], ["ar-SA", "ar"], ["ar-EG", "ar"], ["bn-BD", "bn"],
     ["bn-IN", "bn"], ["pt-BR", "pt"], ["pt-PT", "pt"], ["PT_br", "pt"],
-    ["de-DE", "en"], ["constructor", "en"], ["", "en"],
+    ["de-DE", "en"], ["ru-RU", "ru"], ["constructor", "en"], ["", "en"],
   ]) assert.equal(resolveLanguage("auto", tag), expected, tag);
 });
 
 test("an explicit language always wins over Windows without losing the choice", () => {
-  for (const language of ["en", "es", "fr", "zh", "hi", "ar", "bn", "pt"]) {
+  for (const language of ["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru"]) {
     assert.equal(resolveLanguage(language, "de-DE"), language);
     assert.ok(textsFor(language).language);
+  }
+});
+
+test("every language offered in Settings is understood by the shared config and the Dock", () => {
+  // A language missing from the Rust enum is read back as "auto" (serde
+  // fallback), so the choice would silently not stick.
+  const { LANGUAGE_OPTIONS } = module.exports;
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = readFileSync(`${root}crates/muelle-config/src/lib.rs`, "utf8");
+  const variants = config.match(/pub enum Language \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  for (const { value } of LANGUAGE_OPTIONS) {
+    if (value === "auto") continue;
+    const variant = value[0].toUpperCase() + value.slice(1);
+    assert.match(variants, new RegExp(String.raw`^\s*${variant},`, "m"), `muelle-config Language::${variant}`);
+    assert.ok(
+      readFileSync(`${root}apps/dock/src/strings.rs`, "utf8").includes(`mod ${value};`),
+      `apps/dock/src/strings/${value}.rs`,
+    );
   }
 });

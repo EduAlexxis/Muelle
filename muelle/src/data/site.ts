@@ -13,7 +13,8 @@ export const site = {
   releases: "https://github.com/crafter-station/Muelle/releases",
   download: "https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe",
   issues: "https://github.com/crafter-station/Muelle/issues",
-  version: "0.1.26",
+  // App/previews version; public download links resolve GitHub's published release.
+  version: import.meta.env.PUBLIC_APP_VERSION,
   license: "MIT",
 } as const;
 

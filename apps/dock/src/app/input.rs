@@ -8,8 +8,8 @@ use windows::Win32::{
     Foundation::{HWND, POINT},
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, GetKeyState, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-            VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_SHIFT,
+            GetAsyncKeyState, GetCapture, GetKeyState, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+            TrackMouseEvent, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_SHIFT,
         },
         WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, KillTimer, SM_SWAPBUTTON, SetTimer},
     },
@@ -204,10 +204,21 @@ impl App {
     }
 
     pub(super) fn on_mouse_leave(&mut self) -> Result<()> {
+        // Capture redirects input between our same-thread windows even without
+        // keyboard focus. Keep it only while a real press/drag owns the pointer.
+        if self.press.is_none()
+            && self.drag.is_none()
+            && !self.menu_open
+            && !self.drag_over
+            && unsafe { GetCapture() } == self.input
+        {
+            self.stop_drag_input();
+        }
         if !self.hovering || self.drag.is_some() || self.drag_over || self.menu_open {
             return Ok(());
         }
         self.hovering = false;
+        self.cancel_preview_dwell();
         if self.preview.is_none() {
             self.close_preview();
         }
@@ -231,7 +242,9 @@ impl App {
     }
 
     pub(super) fn on_press(&mut self) -> Result<()> {
-        self.close_preview();
+        if !self.press_keeps_preview() {
+            self.close_preview();
+        }
         // Any press on the dock closes an unfolded group; on the group
         // itself, `on_click` then leaves it closed.
         self.group_was_open = self.group_view.as_ref().map(|view| view.group_id.clone());
@@ -302,9 +315,10 @@ impl App {
         }
     }
 
-    /// On icon click, launches a closed app or brings its windows to the
-    /// foreground. Clicking the app that is already in front minimizes it, as
-    /// the Windows taskbar does; the next click brings it back.
+    /// On icon click, launches a closed app or brings its window to the
+    /// foreground, or shows its windows to pick from when it has several.
+    /// Clicking the app that is already in front minimizes it, as the Windows
+    /// taskbar does; the next click brings it back.
     pub(super) fn on_click(&mut self, pressed_id: &str) -> Result<Option<Outside>> {
         let group_was_open = self.group_was_open.take();
         if self.pointer_at_click()?.is_none() {
@@ -337,10 +351,24 @@ impl App {
     }
 
     /// What clicking the app `id` does, in the dock or in an unfolded group:
-    /// open it, bring its windows to the front, or minimize them if it is the
-    /// app in front.
+    /// open it, show its windows to pick from when it has several (in the
+    /// dock), bring its window to the front, or minimize it if it is the app
+    /// in front.
     pub(super) fn click_app(&mut self, id: String) -> Option<Outside> {
-        let windows = self.windows_of(&id);
+        self.click_app_on(id, self.app_display())
+    }
+
+    pub(super) fn click_app_on(
+        &mut self,
+        id: String,
+        screen: Option<windows::Win32::Foundation::RECT>,
+    ) -> Option<Outside> {
+        let screen = if self.config.dock_apps == muelle_config::DockApps::All {
+            None
+        } else {
+            screen
+        };
+        let windows = self.windows_of_on(&id, screen);
         // As on the Windows taskbar: Shift+click opens another window of the
         // app, Ctrl+Shift+click opens it as administrator.
         // SAFETY: Read-only keyboard state queries.
@@ -371,6 +399,11 @@ impl App {
         } else if windows.is_empty() {
             self.start_bounce(id.clone(), None);
             Some(Outside::Open(id))
+        } else if windows.len() > 1
+            && screen == self.app_display()
+            && self.show_windows_on_click(&id)
+        {
+            None
         } else if group_is_foreground(&windows, tracker::foreground_window()) {
             Some(Outside::Minimize(windows))
         } else {

@@ -104,6 +104,33 @@ try {
         throw 'Hosted test trust must avoid the interactive CurrentUser root store.'
     }
     Write-Host 'PASS: hosted test trust avoids the interactive CurrentUser root store'
+    foreach ($slug in @('binaries', 'installer')) {
+        [xml]$xml = Get-Content (Join-Path $PSScriptRoot "../.signpath/$slug.xml") -Raw
+        $ns = [Xml.XmlNamespaceManager]::new($xml.NameTable)
+        $ns.AddNamespace('s', 'http://signpath.io/artifact-configuration/v1')
+        $parameter = $xml.SelectSingleNode('/s:artifact-configuration/s:parameters/s:parameter[@name="version"]', $ns)
+        if (-not $parameter -or $parameter.required -cne 'true') { throw "$slug must require the version parameter." }
+        foreach ($pe in $xml.SelectNodes('//s:pe-file', $ns)) {
+            if ($pe.GetAttribute('product-name') -cne 'Muelle' -or $pe.GetAttribute('product-version') -cne '${version}') {
+                throw "$slug must constrain every executable to Muelle and the shared version."
+            }
+        }
+    }
+    if ([regex]::Matches($workflow, 'version: \$\{\{ toJSON\(env.VERSION\) \}\}').Count -ne 2) { throw 'Both signing requests must pass the computed version.' }
+    Write-Host 'PASS: both artifact configurations enforce the same required version sent by the workflow'
+    $state.metaName = 'Muelle'; $state.metaVersion = '0.1.27'
+    function Get-Item {
+        param($LiteralPath)
+        [pscustomobject]@{ Name = [IO.Path]::GetFileName($LiteralPath); VersionInfo = [pscustomobject]@{ ProductName = $state.metaName; ProductVersion = $state.metaVersion } }
+    }
+    Set-Item Function:Get-Item -Value ((Get-Command Get-Item -CommandType Function).ScriptBlock.GetNewClosure())
+    $metadataScript = Join-Path $PSScriptRoot 'Assert-SigningMetadata.ps1'
+    & $metadataScript -Version 0.1.27 -Path $fixture
+    $state.metaVersion = '0.1.26'
+    Assert-Rejected 'wrong embedded product version' { & $metadataScript -Version 0.1.27 -Path $fixture } '*Signing metadata mismatch*'
+    $state.metaVersion = '0.1.27'; $state.metaName = 'Another product'
+    Assert-Rejected 'wrong embedded product name' { & $metadataScript -Version 0.1.27 -Path $fixture } '*Signing metadata mismatch*'
+    Write-Host 'PASS: product/version mismatches fail before uploading an artifact'
 } finally {
     $env:GITHUB_ACTIONS = $savedActions
     $env:RUNNER_ENVIRONMENT = $savedRunner

@@ -27,10 +27,28 @@ pub(super) const READY: u32 = WM_APP + 110;
 pub(super) const EVENT: u32 = WM_APP + 111;
 pub(super) const NETWORK: u32 = WM_APP + 112;
 pub(super) const POPUP_EVENT: u32 = WM_APP + 113;
-pub(super) const TIMER: usize = 21;
+pub(super) const TIMER: usize = super::WEATHER_TIMER;
 const SOURCE: u32 = 1;
 const SETTINGS: u32 = 2;
 const DISABLE: u32 = 3;
+const MET_SOURCE: u32 = 4;
+
+fn windows_weather_timezone() -> Option<String> {
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+    // SAFETY: Initialize only this worker's apartment and balance success on
+    // every path. The Calendar never leaves the worker or accesses location.
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED).ok()?;
+    }
+    let zone = windows::Globalization::Calendar::new()
+        .and_then(|c| c.GetTimeZone())
+        .ok()
+        .map(|z| z.to_string());
+    unsafe {
+        RoUninitialize();
+    }
+    zone
+}
 
 fn disable_weather(path: &std::path::Path) -> Result<()> {
     muelle_config::update_preferences(
@@ -55,6 +73,9 @@ pub(super) struct State {
         Option<WeatherCity>,
     )>,
     mailbox: Mailbox,
+    // Lazy circuit/cache survives toggles; only the single bounded
+    // worker locks it. Rendering never waits on network or disk.
+    router: Arc<Mutex<Option<muelle_weather::Router>>>,
     pub(super) card: Option<Card>,
     pub(super) popup: Option<weather::popup::Popup>,
     network: Option<status::NetworkWatch>,
@@ -127,14 +148,14 @@ impl App {
             && !self.fullscreen
             && self.moving_since.is_none()
             && self.slide.value < 1.0
-            && !self.switching
     }
     fn weather_demand(&self) -> Demand {
         Demand {
-            // Transient Dock interactions retain the permanent card. They pause
-            // network demand, not the visual, avoiding empty slots and rebuilds.
+            // Transient interactions, including Alt+Tab, retain the permanent
+            // card. Pause network demand, avoiding empty slots and rebuilds.
             visible: self.weather_visible()
                 && self.weather.card.is_some()
+                && !self.switching
                 && !self.menu_open
                 && self.preview.is_none()
                 && self.group_view.is_none()
@@ -173,12 +194,13 @@ impl App {
             self.weather.failed = false;
             self.weather.view_retry = None;
             self.weather.revision = self.weather.revision.wrapping_add(1);
-            if self.config.weather && self.weather.network.is_none() {
+            let needs_network = self.config.weather && coordinates.is_some();
+            if needs_network && self.weather.network.is_none() {
                 self.subscribe_weather_network();
                 unsafe {
                     let _ = PostMessageW(Some(self.input), NETWORK, WPARAM(0), LPARAM(0));
                 }
-            } else if !self.config.weather {
+            } else if !needs_network {
                 self.weather.network = None;
                 self.weather.online = false;
                 self.weather.network_known = false;
@@ -211,6 +233,7 @@ impl App {
                 .wrapping_mul(4)
                 .wrapping_add(cache_kind),
             language: crate::strings::language(),
+            temperature_unit: self.config.weather_temperature_unit,
         };
         if key.visible_bounds().is_none() {
             self.suspend_weather_view();
@@ -244,7 +267,7 @@ impl App {
                 });
             let (degrees, title, glyph) = match cached.as_ref() {
                 Some(c) => (
-                    format!("{}°", c.forecast.current.temperature_c.round() as i16),
+                    weather::degrees(c.forecast.current.temperature_c, key.temperature_unit),
                     text.condition(c.forecast.current.condition),
                     glyph(c.forecast.current.condition, c.forecast.current.is_day),
                 ),
@@ -396,6 +419,12 @@ impl App {
                 deadline: Some(Instant::now() + Duration::from_secs(15)),
             });
             let mailbox = self.weather.mailbox.clone();
+            let router = self.weather.router.clone();
+            let timezone = self
+                .config
+                .display_weather_city()
+                .and_then(|c| c.timezone.clone());
+            let automatic = self.config.weather_location_mode == WeatherLocationMode::Auto;
             let target = self.input.0 as isize;
             let spawned = thread::Builder::new()
                 .name("muelle-weather".into())
@@ -403,8 +432,38 @@ impl App {
                     power::set_thread_efficiency(true);
                     // Client, DNS, TLS, body validation and parsing all stay here.
                     let started = Instant::now();
-                    let result = muelle_weather::Client::new()
-                        .and_then(|client| client.fetch(ticket.coordinates()));
+                    let result = (|| {
+                        let mut slot = router
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if slot.is_none() {
+                            let cache = std::env::var_os("LOCALAPPDATA").map(|dir| {
+                                std::path::PathBuf::from(dir)
+                                    .join("Muelle")
+                                    .join("weather-providers.json")
+                            });
+                            *slot = Some(muelle_weather::Router::new(cache));
+                        }
+                        // Automatic mode follows Windows' configured zone.
+                        // Manual cities must use their own zone, never the PC's.
+                        let timezone =
+                            timezone.or_else(|| automatic.then(windows_weather_timezone).flatten());
+                        slot.as_mut()
+                            .ok_or(muelle_weather::Error::Payload("weather router unavailable"))?
+                            .fetch(ticket.coordinates(), timezone.as_deref(), |diagnostic| {
+                                if diagnostic.code != "ready" || diagnostic.provider != "open_meteo"
+                                {
+                                    muelle_shell::log::line(&format!(
+                                        "clima: proveedor={} estado={} http={}",
+                                        diagnostic.provider,
+                                        diagnostic.code,
+                                        diagnostic
+                                            .status
+                                            .map_or_else(|| "—".into(), |s| s.to_string())
+                                    ));
+                                }
+                            })
+                    })();
                     if let Err(error) = &result {
                         muelle_shell::log::line(&format!(
                             "clima: consulta fallida ({}, {} ms)",
@@ -465,7 +524,7 @@ impl App {
         }
     }
     pub(super) fn weather_network(&mut self) -> Result<()> {
-        if self.config.weather {
+        if self.config.weather && self.config.weather_coordinates().is_some() {
             let online = matches!(
                 status::network(),
                 status::Network::Ethernet
@@ -492,8 +551,8 @@ impl App {
         }
         if event < 2 {
             self.weather.hovering = event == 1;
-            // A captured reorder or OLE drag keeps its own hover controller.
-            if self.drag.is_some() || self.drag_over {
+            // Reordering, OLE drag and Alt+Tab keep their own hover controller.
+            if self.drag.is_some() || self.drag_over || self.switching {
                 return Ok(None);
             }
             if event == 1
@@ -529,10 +588,13 @@ impl App {
             }
             return Ok(None);
         }
-        // A captured reorder or OLE drop owns this interaction. Keep the tile
-        // visible, but ignore queued releases instead of opening a second UI.
-        if self.drag.is_some() || self.drag_over {
+        // Reordering, OLE drops and Alt+Tab own their interaction. Retain the
+        // tile, but never let queued releases open another UI over them.
+        if self.drag.is_some() || self.drag_over || self.switching {
             return Ok(None);
+        }
+        if event == 2 && self.config.weather_coordinates().is_none() {
+            return Ok(Some(Outside::OpenWeatherSettings));
         }
         if event == 2 && menu::needs_native_menu() {
             return self.accessible_weather_menu();
@@ -545,9 +607,14 @@ impl App {
         let text = weather::text::text(card.key.language);
         let mut items = vec![MenuItem::Header(text.title.to_owned())];
         if let Some(cache) = self.weather.service.cached(Instant::now()) {
-            items.push(MenuItem::Header(format!(
-                "{:.0}° · {}",
+            let degrees = weather::degrees(
                 cache.forecast.current.temperature_c,
+                card.key.temperature_unit,
+            );
+            items.push(MenuItem::Header(format!(
+                "{}{} · {}",
+                degrees.trim_end_matches('°'),
+                card.key.temperature_unit.symbol(),
                 text.condition(cache.forecast.current.condition)
             )));
         }
@@ -555,6 +622,7 @@ impl App {
             MenuItem::Separator,
             MenuItem::action(SETTINGS, text.settings),
             MenuItem::action(SOURCE, muelle_weather::ATTRIBUTION),
+            MenuItem::action(MET_SOURCE, muelle_weather::MET_ATTRIBUTION),
             MenuItem::Separator,
             MenuItem::action(DISABLE, text.disable),
         ]);
@@ -573,7 +641,8 @@ impl App {
     pub(super) fn weather_command(&mut self, command: u32) -> Result<Option<Outside>> {
         Ok(match command {
             SOURCE => Some(Outside::Open(muelle_weather::ATTRIBUTION_URL.into())),
-            SETTINGS => Some(Outside::OpenSettings),
+            MET_SOURCE => Some(Outside::Open(muelle_weather::MET_ATTRIBUTION_URL.into())),
+            SETTINGS => Some(Outside::OpenWeatherSettings),
             DISABLE => {
                 disable_weather(&muelle_config::default_path())?;
                 self.config.weather = false;

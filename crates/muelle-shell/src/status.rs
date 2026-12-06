@@ -47,6 +47,9 @@ fn notify(window: isize, message: u32) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
     Offline,
+    /// Offline because airplane mode is on. Turning Wi-Fi back on while in
+    /// airplane mode connects as usual, and that connection is shown instead.
+    Airplane,
     Ethernet,
     /// Signal strength from 1 to 4 bars, and whether connected to internet.
     Wifi {
@@ -58,14 +61,21 @@ pub enum Network {
 /// The connection Windows uses to reach the internet.
 #[must_use]
 pub fn network() -> Network {
+    let offline = || {
+        if airplane_mode() {
+            Network::Airplane
+        } else {
+            Network::Offline
+        }
+    };
     let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
-        return Network::Offline;
+        return offline();
     };
     let level = profile
         .GetNetworkConnectivityLevel()
         .unwrap_or(NetworkConnectivityLevel::None);
     if level == NetworkConnectivityLevel::None {
-        return Network::Offline;
+        return offline();
     }
     let has_internet = level == NetworkConnectivityLevel::InternetAccess;
     if profile.IsWlanConnectionProfile().unwrap_or(false) {
@@ -103,6 +113,38 @@ impl Drop for NetworkWatch {
     fn drop(&mut self) {
         let _ = NetworkInformation::RemoveNetworkStatusChanged(self.token);
     }
+}
+
+/// Where Windows' radio management service records airplane mode, the same
+/// on Windows 10 and 11. The key's default value is 1 while it is on. Any
+/// user may read and watch it; a missing key reads as off.
+const RADIO_STATE: PCWSTR =
+    w!(r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState");
+
+fn airplane_mode() -> bool {
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: Reads one DWORD into a local buffer of the given size.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            RADIO_STATE,
+            PCWSTR::null(),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && value == 1
+}
+
+/// Posts `message` when airplane mode is turned on or off. Turning it on
+/// while already offline changes no connection, so the network watch alone
+/// would miss it.
+#[must_use]
+pub fn watch_airplane_mode(hwnd: isize, message: u32) -> Option<crate::watch::RegistryWatch> {
+    crate::watch::RegistryWatch::new_in(HKEY_LOCAL_MACHINE, RADIO_STATE, false, hwnd, message)
 }
 
 /* ----------------------------------------------------------------- Volume */
@@ -369,6 +411,11 @@ const SEARCH: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Search");
 /// `AllowNewsAndInterests` set to 0 turns Widgets off for the whole PC.
 const WIDGETS_POLICY: PCWSTR = w!(r"SOFTWARE\Policies\Microsoft\Dsh");
 
+fn search_icon_visible(mode: Option<u32>) -> bool {
+    // SearchboxTaskbarMode 2 is a search box, whose magnifier is already inside it.
+    matches!(mode.unwrap_or(1), 1 | 3)
+}
+
 fn dword(key: PCWSTR, value: &str) -> Option<u32> {
     dword_in(HKEY_CURRENT_USER, key, value)
 }
@@ -409,7 +456,7 @@ pub fn alt_tab_lists_more_than_windows(edge_open: bool) -> bool {
 #[must_use]
 pub fn taskbar_buttons() -> TaskbarButtons {
     TaskbarButtons {
-        search: dword(SEARCH, "SearchboxTaskbarMode").unwrap_or(1) != 0,
+        search: search_icon_visible(dword(SEARCH, "SearchboxTaskbarMode")),
         task_view: dword(ADVANCED, "ShowTaskViewButton").unwrap_or(1) != 0,
         // Windows 10 has no Widgets (its value is never written there, so it
         // would read as shown), and Win+W opens Windows Ink instead.
@@ -426,6 +473,84 @@ fn widgets_offered(setting: Option<u32>, policy: Option<u32>) -> bool {
     setting.unwrap_or(1) != 0 && policy != Some(0)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{battery_percentage_for, search_icon_visible, widgets_offered};
+
+    #[test]
+    fn shows_search_icon_only_when_windows_displays_a_separate_icon() {
+        assert!(!search_icon_visible(Some(0)));
+        assert!(search_icon_visible(Some(1)));
+        assert!(!search_icon_visible(Some(2)));
+        assert!(search_icon_visible(Some(3)));
+        assert!(search_icon_visible(None));
+    }
+
+    #[test]
+    fn windows_10_shows_battery_percentage_without_reading_an_unsupported_preference() {
+        assert!(battery_percentage_for(false, || {
+            panic!("Windows 10 has no native percentage visibility preference")
+        }));
+    }
+
+    #[test]
+    fn windows_11_preserves_the_native_battery_percentage_choice_and_default() {
+        for (preference, expected) in [
+            (None, false),
+            (Some(0), false),
+            (Some(1), true),
+            (Some(2), true),
+        ] {
+            assert_eq!(battery_percentage_for(true, || preference), expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "Reads this PC's airplane mode key; never changes radios"]
+    fn native_airplane_mode_is_readable_and_watchable_without_elevation() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WM_APP, WS_POPUP,
+        };
+        // SAFETY: A hidden test-owned window, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                windows::core::w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let Ok(window) = window else {
+            panic!("test window");
+        };
+        let watch = super::watch_airplane_mode(window.0 as isize, WM_APP);
+        // Off on this PC; the key exists and a normal user can watch it.
+        assert!(!super::airplane_mode());
+        assert!(watch.is_some());
+        drop(watch);
+        // SAFETY: The window created above.
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+    }
+
+    #[test]
+    fn widgets_show_unless_the_user_or_the_pc_turns_them_off() {
+        assert!(widgets_offered(None, None));
+        assert!(widgets_offered(Some(1), Some(1)));
+        assert!(!widgets_offered(Some(0), None));
+        assert!(!widgets_offered(Some(1), Some(0)));
+    }
+}
+
 /// The user's native taskbar badge preference. An unset value uses Windows'
 /// default (enabled); the dock never writes or overrides this preference.
 #[must_use]
@@ -433,12 +558,20 @@ pub fn taskbar_badges_enabled() -> bool {
     dword(ADVANCED, "TaskbarBadges").unwrap_or(1) != 0
 }
 
-/// Windows Settings → System → Power & battery → Battery percentage.
-/// Missing or unreadable means off, matching the Windows default. Read-only:
-/// the user's preference remains owned by Windows, including on older builds.
+/// Windows 10 has no native percentage visibility setting: show the percentage
+/// automatically. Windows 11 follows its own setting, with missing/unreadable
+/// meaning off. This only controls the label; a valid battery is still required.
 #[must_use]
 pub fn battery_percentage_enabled() -> bool {
-    dword(ADVANCED, "IsBatteryPercentageEnabled").is_some_and(|value| value != 0)
+    battery_percentage_for(crate::system::is_windows_11(), || {
+        dword(ADVANCED, "IsBatteryPercentageEnabled")
+    })
+}
+
+fn battery_percentage_for(windows_11: bool, read: impl FnOnce() -> Option<u32>) -> bool {
+    // Short-circuit the unsupported read. Reuse the existing battery snapshot
+    // and cached OS detection; no extra power queries, watcher or timer.
+    !windows_11 || read().is_some_and(|value| value != 0)
 }
 
 /// Reports changes to the user's taskbar preferences, including the battery
@@ -556,17 +689,4 @@ fn capability_in_use(capability: &str) -> bool {
         r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{capability}"
     );
     in_use(HKEY_CURRENT_USER, &base) || in_use(HKEY_CURRENT_USER, &format!(r"{base}\NonPackaged"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn widgets_show_unless_the_user_or_the_pc_turns_them_off() {
-        assert!(widgets_offered(None, None));
-        assert!(widgets_offered(Some(1), Some(1)));
-        assert!(!widgets_offered(Some(0), None));
-        assert!(!widgets_offered(Some(1), Some(0)));
-    }
 }

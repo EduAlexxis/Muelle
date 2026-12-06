@@ -144,6 +144,7 @@ mod tests {
                 scale: 1.0,
                 revision: 0,
                 language: muelle_config::Language::Es,
+                temperature_unit: Default::default(),
             },
             &Model {
                 degrees: "19°".into(),

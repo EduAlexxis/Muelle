@@ -118,13 +118,16 @@ interface SelectProps<T extends string> {
   label: string;
   options: readonly { value: T; label: string }[];
   onChange: (value: T) => void;
+  disabled?: boolean;
+  placeholder?: string;
 }
 
 /** Native popup and keyboard navigation, styled like the other Settings controls. */
-export function Select<T extends string>({ value, label, options, onChange }: SelectProps<T>) {
+export function Select<T extends string>({ value, label, options, onChange, disabled, placeholder }: SelectProps<T>) {
   return <span className="select-wrap">
-    <select className="select-control" aria-label={label} value={value}
+    <select className="select-control" aria-label={label} value={value} disabled={disabled}
       onChange={(event) => onChange(event.target.value as T)}>
+      {placeholder !== undefined ? <option value="" disabled>{placeholder}</option> : null}
       {options.map((option) => <option key={option.value} value={option.value} dir="auto">{option.label}</option>)}
     </select>
     <svg className="select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -139,7 +142,8 @@ interface VisualChoicesProps<T extends string> {
   hideLabel?: boolean;
   /** Wrap into rows of this many; one row by default. */
   columns?: number;
-  options: readonly { value: T; label: string; preview: ReactNode; detail?: string }[];
+  /** `hint` explains the choice in a tooltip, so the card can show only a picture. */
+  options: readonly { value: T; label: string; preview: ReactNode; detail?: string; hint?: string }[];
   onChange: (value: T) => void;
   /** Optional replay for a choice that is already selected. */
   onReselect?: (value: T) => void;
@@ -153,7 +157,7 @@ export function VisualChoices<T extends string>({ label, value, hideLabel, colum
       <legend className={hideLabel ? "sr-only" : "visual-legend"}>{label}</legend>
       <div className="visual-choices" style={{ gridTemplateColumns: `repeat(${columns ?? options.length}, minmax(0, 1fr))` }}>
         {options.map((option) => (
-          <label className="visual-choice" key={option.value}>
+          <label className="visual-choice" key={option.value} title={option.hint}>
             <input type="radio" name={name} value={option.value} checked={value === option.value}
               onClick={() => { if (value === option.value) onReselect?.(option.value); }}
               onChange={() => onChange(option.value)} />
@@ -192,5 +196,55 @@ export function Segmented<T extends string>({ value, label, options, onChange }:
         </label>
       ))}
     </div>
+  );
+}
+
+interface FeatureTileProps {
+  label: string;
+  /** What it does, in a tooltip: the picture says the rest. */
+  hint?: string;
+  /** How it looks where it shows (the menu bar, the dock). */
+  preview: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}
+
+/** One option as a picture of what it adds: a switch (`role="switch"`), lit while on. */
+export function FeatureTile({ label, hint, preview, checked, onChange }: FeatureTileProps) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      className="feature-tile"
+      data-on={checked ? "" : undefined}
+      title={hint}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="feature-preview" aria-hidden="true">{preview}</span>
+      <span className="feature-label">
+        <span className="feature-name">{label}</span>
+        <span className="feature-switch" aria-hidden="true"><i /></span>
+      </span>
+    </button>
+  );
+}
+
+interface FeatureTilesProps {
+  label: string;
+  hideLabel?: boolean;
+  columns?: number;
+  children: ReactNode;
+}
+
+/** On/off options as a grid of pictures: fewer words than a column of toggles. */
+export function FeatureTiles({ label, hideLabel, columns = 3, children }: FeatureTilesProps) {
+  return (
+    <fieldset className="visual-setting">
+      <legend className={hideLabel ? "sr-only" : "visual-legend"}>{label}</legend>
+      <div className="feature-tiles" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        {children}
+      </div>
+    </fieldset>
   );
 }

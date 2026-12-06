@@ -1,6 +1,8 @@
 ; The dock (muelle.exe) is a bundled sidecar, not the Tauri main binary, so the
 ; installer stops and starts it itself.
 !include "${__FILEDIR__}\taskbar.nsh"
+!define MUELLE_INSTALLER_DIRECTORY "${__FILEDIR__}"
+!include "${__FILEDIR__}\privacy-preferences.nsh"
 
 ; Quits the dock, gives the Windows taskbar back and waits for every
 ; muelle.exe (dock and watchdog) to exit, so its file can be replaced.
@@ -43,6 +45,13 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ${If} $MuellePrivacyOffline = 1
+    Push "$APPDATA\Muelle"
+    Call MuelleApplyPrivacyPreferences
+    ${If} ${Errors}
+      Abort "Could not save privacy preferences. Muelle has not been started."
+    ${EndIf}
+  ${EndIf}
   ; Updates keep whatever the user chose in Settings.
   ${If} $UpdateMode <> 1
     ExecWait '"$INSTDIR\muelle.exe" --autostart on'

@@ -38,6 +38,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// A fixed Settings destination; no frontend-supplied command or arguments.
+    WeatherSettings,
     Open {
         id: String,
     },
@@ -74,6 +76,7 @@ impl Action {
     fn launch_timeout_ms(&self) -> Option<u32> {
         match self {
             Self::Open { .. }
+            | Self::WeatherSettings
             | Self::OpenWith { .. }
             | Self::Reveal { .. }
             | Self::OpenJump { .. } => Some(30_000),
@@ -94,6 +97,15 @@ impl Action {
         // the dock their owner would disable its input during long operations.
         let owner = HWND::default();
         match self {
+            Self::WeatherSettings => {
+                let settings = env::current_exe()?.with_file_name("muelle-settings.exe");
+                let child = Command::new(settings).arg("--weather").spawn()?;
+                // SAFETY: Pass on the foreground right granted by this Dock
+                // click so Settings can legitimately request location consent.
+                unsafe {
+                    let _ = AllowSetForegroundWindow(child.id());
+                }
+            }
             // Through its shortcut when it has one with arguments (issue #8).
             Self::Open { id } => {
                 launcher::open(&muelle_shell::pins::launch_target(&id).unwrap_or(id))?

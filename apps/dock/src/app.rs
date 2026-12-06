@@ -16,8 +16,11 @@
 
 mod activation;
 mod assets;
+mod backdrops;
 mod companion;
 mod controls;
+pub(crate) use companion::companion_poke;
+mod display_apps;
 mod drag;
 mod events;
 mod feedback;
@@ -25,6 +28,7 @@ mod groups;
 mod input;
 mod lifecycle;
 mod menus;
+mod mirrors;
 mod preferences;
 mod previews;
 mod rendering;
@@ -39,7 +43,7 @@ use std::{
     collections::HashMap,
     sync::{
         OnceLock,
-        atomic::{AtomicIsize, AtomicU8, Ordering},
+        atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering},
     },
     thread,
     time::Instant,
@@ -103,13 +107,15 @@ pub use events::{
     group_view_moved, group_view_press, group_view_press_lost, group_view_release, group_view_tick,
     menu_bar_accessories_changed, menu_bar_accessories_reset, menu_bar_audio_changed,
     menu_bar_bluetooth_changed, menu_bar_check_pointer, menu_bar_clicked, menu_bar_dismiss_island,
-    menu_bar_finish_hide, menu_bar_fold_done, menu_bar_media_changed, menu_bar_mirror_event,
-    menu_bar_monitor_tick, menu_bar_music_focus_lost, menu_bar_music_key, menu_bar_pointer_moved,
-    menu_bar_progress_tick, menu_bar_registry_changed, menu_bar_scrolled, menu_bar_slider_press,
-    menu_bar_slider_release, menu_bar_tick, menu_bar_tray_tick, menu_bar_volume_flush,
+    menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_input_tick,
+    menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
+    menu_bar_monitor_tick, menu_bar_music_focus_lost, menu_bar_music_key,
+    menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
+    menu_bar_registry_changed, menu_bar_scrolled, menu_bar_slider_press, menu_bar_slider_release,
+    menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush,
     multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
-    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick, tray_menu_input,
-    tray_menu_tick,
+    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
+    menu_bar_fold_done, menu_bar_tray_tick, tray_menu_input, tray_menu_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -157,6 +163,9 @@ const DOCK_MOVED: u32 = WM_APP + 13;
 /// The badges apps keep in Windows' notification platform changed (see
 /// `muelle_shell::app_badges`).
 const APP_BADGES_CHANGED: u32 = WM_APP + 14;
+/// The dock's first frame is on screen: the menu bar can start (see
+/// `App::start_menu_bar`).
+const MENU_BAR_START: u32 = WM_APP + 15;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -201,6 +210,9 @@ const MAX_SNAPSHOTS: usize = 4;
 const TASKBAR_TIMER: usize = 3;
 const TASKBAR_DELAY_MS: u32 = 600;
 const TASKBAR_MAX_ATTEMPTS: u8 = 50;
+/// How long one attempt to hide the taskbar waits for the guard to start.
+/// Just after sign-in, antivirus can hold its launch for several seconds.
+const GUARD_READY_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const TRIM_TIMER: usize = 4;
 const TRIM_DELAY_MS: u32 = 3000;
 const BIN_TIMER: usize = 5;
@@ -234,6 +246,9 @@ const PREVIEW_TIMER: usize = 13;
 const MASCOT_TIMER: usize = 14;
 const MASCOT_POLL_MS: u32 = 50;
 const COMPANION_TIMER: usize = 20;
+// Shared HWND namespace: allocate domain timers here, never in each module.
+const WEATHER_TIMER: usize = 21;
+const BACKDROP_STARTUP_TIMER: usize = 22;
 const EDGE_TIMER: usize = 15;
 /// The charger act at most this often, however many times it is plugged.
 const CHARGING_AGAIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -304,6 +319,7 @@ const CMD_RUN_AS_ADMIN: u32 = 11;
 const CMD_SHOW_DESKTOP: u32 = 12;
 const CMD_TASK_MANAGER: u32 = 13;
 const CMD_TASKBAR_SETTINGS: u32 = 14;
+const CMD_WINDOWS_SETTINGS: u32 = 20;
 const CMD_UNGROUP: u32 = 15;
 const CMD_REMOVE_FOLDER: u32 = 16;
 const CMD_FORGET_RECENT: u32 = 17;
@@ -323,11 +339,14 @@ static CONFIG_CHANGED: OnceLock<u32> = OnceLock::new();
 /// another thread.
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static DROP_WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Messages `with_app_then` had to discard because the app state was borrowed.
+static DROPPED_EVENTS: AtomicU32 = AtomicU32::new(0);
 static MINIMIZE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static CLOAK_HOOK: AtomicIsize = AtomicIsize::new(0);
 static FOREGROUND_HOOK: AtomicIsize = AtomicIsize::new(0);
 static LOCATION_HOOK: AtomicIsize = AtomicIsize::new(0);
 static MOVESIZE_HOOK: AtomicIsize = AtomicIsize::new(0);
+static SHOW_HOOK: AtomicIsize = AtomicIsize::new(0);
 /// The window in front before the Alt+Tab switcher opened.
 static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
 
@@ -435,6 +454,7 @@ pub(crate) enum Outside {
     },
     QuitDock,
     OpenSettings,
+    OpenWeatherSettings,
     OpenAsAdmin(String),
     /// Unpin from the Windows taskbar too (see `pins::unpin_from_taskbar`).
     UnpinFromTaskbar(String),
@@ -568,6 +588,7 @@ struct Bounce {
 /// State that determines the scene; recomposition is unnecessary if it is unchanged.
 #[derive(PartialEq)]
 struct StageKey {
+    edge_gap: u32,
     screen: RECT,
     /// The screen edge the dock sits on.
     edge: DockEdge,
@@ -711,12 +732,16 @@ pub(crate) struct App {
     taskbar_attempts: u8,
     fullscreen: bool,
     smart_hidden: bool,
+    /// Until when a hidden dock stays out to show an app asking for
+    /// attention (see `App::peek_for_attention`).
+    peek_until: Option<Instant>,
     /// Since when the dock's window is kept out of view while it moves to
     /// another display (see `App::reveal_dock`).
     moving_since: Option<Instant>,
     roster: Roster,
     tracker: WindowTracker,
     windows: Vec<TrackedWindow>,
+    display_apps: display_apps::DisplayApps,
     preview_order: PreviewOrder,
     /// Where each window was last seen on screen while not maximized, for
     /// the genie of snapped windows (see `tracker::rect_before_minimize`).
@@ -782,11 +807,15 @@ pub(crate) struct App {
     /// What the windows minimized with the genie looked like, oldest first.
     snapshots: Vec<(isize, Snapshot)>,
     menubar: Option<MenuBar>,
+    dock_mirrors: Vec<mirrors::DockMirror>,
     edge_watch: Option<EdgeWatch>,
     /// The display a hiding dock was last brought to by resting the pointer
     /// on its edge, as its screen rectangle. Forgotten when the displays
     /// change and it is no longer one of them (see `remembered_display`).
     dock_display: Option<RECT>,
+    /// With "follow the focused window", the display of the last window of
+    /// the user's that was in front. Kept while the desktop or the dock is.
+    followed_display: Option<RECT>,
     /// Display names already looked up, by app id.
     names: HashMap<String, String>,
     /// Windows whose system transitions are turned off (see `calm_windows`).
@@ -794,6 +823,7 @@ pub(crate) struct App {
     /// Windows already minimized when the dock starts get no animation.
     started: bool,
     stage: Option<Stage>,
+    backdrop_startup: backdrops::StartupRecovery,
     hovering: bool,
     hovered: Option<usize>,
     preview_candidate: Option<String>,
@@ -864,6 +894,12 @@ fn place(hwnd: HWND, zone: &RECT, visible: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether the app is in the middle of handling another message: a message
+/// arriving now was sent by Windows during one of the app's own calls.
+pub(crate) fn app_busy() -> bool {
+    APP.with(|cell| cell.try_borrow_mut().is_err())
+}
+
 /// Runs `action` on the app and logs failures; a transient failure must not
 /// terminate the dock.
 pub(crate) fn with_app(what: &str, action: impl FnOnce(&mut App) -> Result<()>) {
@@ -877,7 +913,12 @@ pub(crate) fn with_app_then(what: &str, action: impl FnOnce(&mut App) -> Result<
         // Modal calls run outside the borrow, so this should not happen. If it
         // does, discard the message rather than terminating the dock.
         let Ok(mut app) = cell.try_borrow_mut() else {
-            eprintln!("muelle: {what}: el dock estaba ocupado; se ignora");
+            // Write it to muelle.log, not only stderr (which a release dock
+            // lacks), so a dropped click or animation end shows in bug reports.
+            let dropped = DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed) + 1;
+            muelle_shell::log::line(&format!(
+                "{what}: el dock estaba ocupado; se ignora (descartados: {dropped})"
+            ));
             return None;
         };
         match app.as_mut().map(action) {

@@ -3,8 +3,8 @@ import { type Config, type LocatedWeather, type WeatherCity, type WeatherLocatio
 import { Card, Row, SubRow, Toggle, Select } from "./controls";
 import type { Texts } from "./i18n";
 
-/** Location consent belongs to this foreground process. No mount-time prompt
- * unless weather was already opted into and its stored fix needs renewing. */
+/** Location consent belongs to this foreground process. Enabled weather obtains
+ * its first fix here; the Dock never opens permission prompts in the background. */
 export function WeatherSettings({ config, texts: t, onChange }: {
   config: Config; texts: Texts; onChange: (patch: Partial<Config>) => void;
 }) {
@@ -22,6 +22,8 @@ export function WeatherSettings({ config, texts: t, onChange }: {
   const generation = useRef(0);
   const mounted = useRef(true);
   const pending = useRef<Promise<LocatedWeather> | null>(null);
+  const waitingForFocus = useRef(false);
+  const focusRetry = useRef(false);
   const locale = useRef(config.language);
   locale.current = config.language;
   const attempted = useRef("");
@@ -30,6 +32,15 @@ export function WeatherSettings({ config, texts: t, onChange }: {
 
   const locate = useCallback(function locate() {
     if (!desired.current || pending.current || !mounted.current) return;
+    // A fresh Settings window can mount before Windows has activated it.
+    // Wait for its real focus event instead of burning a request or retry timer.
+    if (typeof document !== "undefined" && !document.hasFocus()) {
+      waitingForFocus.current = true;
+      setStatus("focus");
+      return;
+    }
+    waitingForFocus.current = false;
+    focusRetry.current = false;
     const expected = generation.current;
     setStatus("locating");
     const language = locale.current === "auto" ? navigator.language.split("-")[0] : locale.current;
@@ -44,6 +55,7 @@ export function WeatherSettings({ config, texts: t, onChange }: {
       }
     }).catch((error: unknown) => {
       if (mounted.current && desired.current && generation.current === expected) {
+        waitingForFocus.current = error === "focus";
         setStatus(typeof error === "string" ? error : "unavailable");
         if (error === "denied") change.current({ weatherLocation: null, weatherAutoCity: null });
       }
@@ -51,19 +63,31 @@ export function WeatherSettings({ config, texts: t, onChange }: {
       pending.current = null;
       // A quick off/on waits for the cancelled native request, rather than
       // stacking permission prompts or keeping a retry timer alive.
-      if (mounted.current && desired.current && generation.current !== expected) locate();
+      if (mounted.current && desired.current && (generation.current !== expected || focusRetry.current)) {
+        focusRetry.current = false;
+        locate();
+      }
     });
   }, []);
 
   useEffect(() => {
     mounted.current = true;
+    const onFocus = () => {
+      if (!waitingForFocus.current || !desired.current) return;
+      waitingForFocus.current = false;
+      setStatus("");
+      if (pending.current) focusRetry.current = true;
+      else locate();
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       mounted.current = false;
+      window.removeEventListener("focus", onFocus);
       generation.current += 1;
       searchGeneration.current += 1;
       if (pending.current) void cancelWeatherLocation().catch(() => {});
     };
-  }, []);
+  }, [locate]);
 
   useEffect(() => {
     const wasEnabled = desired.current;
@@ -137,6 +161,12 @@ export function WeatherSettings({ config, texts: t, onChange }: {
       <Select label={t.weatherLocation} value={mode} onChange={chooseMode} options={[
         { value: "auto", label: t.weatherAutomatic }, { value: "city", label: t.weatherChooseCity },
       ]} />
+    </SubRow>
+    <SubRow label={t.weatherTemperatureUnit} open={!!config.weather}>
+      <Select label={t.weatherTemperatureUnit} value={config.weatherTemperatureUnit ?? "celsius"}
+        onChange={(weatherTemperatureUnit) => onChange({ weatherTemperatureUnit })} options={[
+          { value: "celsius", label: t.weatherCelsius }, { value: "fahrenheit", label: t.weatherFahrenheit },
+        ]} />
     </SubRow>
     <SubRow label={autoCity || t.weatherAutomatic} hint={message || undefined} open={!!config.weather && mode === "auto"} stacked>
       <div className="weather-settings-actions" aria-live="polite">

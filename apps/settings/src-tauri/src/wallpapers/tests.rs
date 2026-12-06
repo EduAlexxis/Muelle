@@ -6,16 +6,34 @@ use std::{
 
 use super::*;
 
-struct Directory(PathBuf);
+pub(super) struct Directory(pub(super) PathBuf);
 impl Directory {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        Self(env::temp_dir().join(format!(
+        Self(long_temp_dir().join(format!(
             "muelle-wallpaper-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         )))
     }
+}
+/// GitHub's TEMP is `C:\Users\RUNNER~1\...`. Windows' shell and wallpaper APIs
+/// return the expanded spelling, so the fixture uses it too, as a real
+/// `LOCALAPPDATA` root already does. The assertions stay exact.
+fn long_temp_dir() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let temp = env::temp_dir();
+    let mut expanded = vec![0u16; 32_768];
+    let count = unsafe {
+        windows::Win32::Storage::FileSystem::GetLongPathNameW(
+            &windows::core::HSTRING::from(temp.as_os_str()),
+            Some(&mut expanded),
+        )
+    } as usize;
+    if count == 0 || count >= expanded.len() {
+        return temp;
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(&expanded[..count]))
 }
 impl Drop for Directory {
     fn drop(&mut self) {
@@ -36,7 +54,7 @@ fn original(asset: &catalog::Wallpaper) -> Result<Vec<u8>, String> {
     )
     .map_err(|error| error.to_string())
 }
-fn fetch(asset: &catalog::Wallpaper, file: &mut fs::File) -> Result<(), String> {
+pub(super) fn fetch(asset: &catalog::Wallpaper, file: &mut fs::File) -> Result<(), String> {
     file.write_all(&original(asset)?)
         .map_err(|error| error.to_string())
 }

@@ -28,6 +28,9 @@ en desarrollo activo.
   activa Ajustes → Ventanas → *Mostrar ventanas minimizadas* para verlas como
   miniaturas en vivo a la derecha del dock.
 - Clic en la app que ya está delante para minimizarla, como en la barra de Windows.
+- En Ajustes → Dock → *Apps que se muestran*, muestra las apps de todas las pantallas
+  o solo las de cada Dock. Los anclajes siguen disponibles en todas.
+- Pasa por una miniatura para inspeccionar la ventana a tamaño real sin activarla.
 - Clic derecho en una app para ver su lista de saltos, con iconos, como en la
   barra de Windows: elementos anclados y recientes, sus categorías y sus tareas.
 - Arrastrar y soltar archivos sobre apps, Descargas o la Papelera.
@@ -37,26 +40,34 @@ en desarrollo activo.
 - Visibilidad del dock y de la barra superior: siempre visibles, automática o
   inteligente (se ocultan solo mientras la ventana activa llega debajo).
 - Apariencia: seguir a Windows o elegir Claro, Oscuro, Cristal esmerilado,
-  Transparente o Aurora; además, una galería de fondos sin conexión.
+  Transparente o Liquid Glass; además, una galería con cambio automático opcional.
+  Las vistas previas vienen incluidas; Windows alterna los originales descargados sin conexión.
 - Monitor del sistema opcional en la barra superior: CPU, memoria y velocidad
   de red.
 - Una mascota en pixel art para los momentos que importan: planes de IA,
   batería, red, papelera y un saludo cada día. Elige el cangrejo de Claude, un
   gato, un zorro, un capibara, un mochi o una chica; el recordatorio de
   descanso es opcional y viene desactivado.
+- Barras musicales opcionales con niveles recientes de la salida de audio
+  predeterminada; sin capturar audio ni consultar en pausa, ocultas o con la salida silenciada.
 - Porcentaje de batería de ratones y auriculares compatibles. Se activa en
   Ajustes → Barra superior → *Mostrar batería de accesorios*; viene desactivado.
 - Barra superior con la app en primer plano, hora, red, volumen y batería, el idioma
   del teclado, el micrófono/cámara en uso y los iconos ocultos de la bandeja,
   además de los botones de búsqueda y Vista de tareas si están activados en la
   barra de Windows. El botón de Widgets viene desactivado; puedes activarlo en Ajustes.
+  Los iconos promovidos usan imágenes en caché de Windows y pueden no reflejar
+  animaciones o estados de voz/silencio en vivo; el panel de iconos ocultos es nativo.
   Con varias pantallas, la barra aparece en cada una.
 - Una isla curva en la barra superior con los límites de Claude Code, Codex,
   OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI y Antigravity. Z.ai muestra
   sus límites de 5 horas y de la semana; las cuotas de Gemini Pro y Flash
   aparecen por separado cuando están disponibles.
-- App de Ajustes con cambios en vivo y efecto genio configurable. Ocho idiomas:
-  español, inglés, francés, chino simplificado, hindi, árabe, bengalí y portugués.
+  Claude usa la sesión de Code, con respaldo local de Desktop si se verifican
+  la cuenta y la organización y la muestra no supera los 20 minutos.
+  No se lee la sesión del navegador ni se descifran credenciales de Desktop.
+- App de Ajustes con cambios en vivo y efecto genio configurable. Nueve idiomas:
+  español, inglés, francés, chino simplificado, hindi, árabe, bengalí, portugués y ruso.
   Elige uno en el desplegable o sigue automáticamente el idioma de Windows.
 
 El efecto genio está **activado por defecto** y se puede desactivar en Ajustes →
@@ -126,6 +137,9 @@ cambiar el backend en Rust, reinicia `tauri dev`. Los cambios de Ajustes se
 aplican al dock en marcha.
 
 ## Compilar y probar
+
+Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para los requisitos de contribución
+y las pruebas que deben acompañar una PR.
 
 Desde la raíz del repositorio:
 

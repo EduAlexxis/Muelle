@@ -16,7 +16,7 @@ import { author, organization, site } from "@/data/site";
         </a>
         <p class="mt-4 max-w-xs text-sm text-mute">{site.tagline}</p>
         <span class="mt-4 block font-mono text-[11px] tracking-[0.08em] text-mute uppercase">
-          v{site.version} · {site.license}
+          <a href={`${site.releases}/latest`}>Latest release</a> · {site.license}
         </span>
       </div>
 

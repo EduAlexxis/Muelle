@@ -12,6 +12,7 @@ mod es;
 mod fr;
 mod hi;
 mod pt;
+mod ru;
 mod zh;
 
 #[cfg(test)]
@@ -111,6 +112,7 @@ pub fn for_language(language: Language) -> &'static Strings {
         Language::Ar => UiLanguage::Arabic,
         Language::Bn => UiLanguage::Bengali,
         Language::Pt => UiLanguage::Portuguese,
+        Language::Ru => UiLanguage::Russian,
     };
     catalog(chosen)
 }
@@ -125,6 +127,7 @@ fn catalog(language: UiLanguage) -> &'static Strings {
         UiLanguage::Arabic => &ar::STRINGS,
         UiLanguage::Bengali => &bn::STRINGS,
         UiLanguage::Portuguese => &pt::STRINGS,
+        UiLanguage::Russian => &ru::STRINGS,
     }
 }
 

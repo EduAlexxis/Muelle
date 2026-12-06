@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod search;
+mod navigation;
 mod wallpapers;
 mod weather;
 mod weather_cities;
@@ -34,6 +35,24 @@ fn get_config() -> Config {
         .unwrap_or_default()
 }
 
+/// Writes a front-end failure to `muelle.log`, so problems the window
+/// recovers from quietly still leave a trace for bug reports. Input is
+/// trimmed and kept to one line: the log must not grow from a runaway caller.
+#[tauri::command]
+fn log_frontend_error(context: String, message: String) {
+    let one_line = |text: &str, limit: usize| -> String {
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(limit)
+            .collect()
+    };
+    muelle_shell::log::line(&format!(
+        "settings: {}: {}",
+        one_line(&context, 80),
+        one_line(&message, 400)
+    ));
+}
+
 /// The defaults live in `muelle-config`; the window asks for them to reset.
 #[tauri::command]
 fn default_config() -> Config {
@@ -49,7 +68,10 @@ async fn set_config(
         let preview_mascot =
             preview_mascot.unwrap_or(false) && patch.contains_key("mascotCharacter");
         let config = muelle_config::update_preferences(&muelle_config::default_path(), patch)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                muelle_shell::log::line(&format!("guardar ajustes: {error}"));
+                error.to_string()
+            })?;
         dock_link::notify_config_changed_with_preview(preview_mascot);
         Ok(config)
     })
@@ -63,13 +85,35 @@ async fn set_config(
 #[serde(rename_all = "camelCase")]
 struct WindowsPreferences {
     animations: bool,
+    displays: Vec<DisplayChoice>,
+}
+
+#[derive(Serialize)]
+struct DisplayChoice {
+    id: String,
+    name: String,
+    width: i32,
+    height: i32,
+    primary: bool,
 }
 
 #[tauri::command]
-fn windows_preferences() -> WindowsPreferences {
-    WindowsPreferences {
+async fn windows_preferences() -> Result<WindowsPreferences, String> {
+    tauri::async_runtime::spawn_blocking(|| WindowsPreferences {
         animations: muelle_shell::system::animations_enabled(),
-    }
+        displays: muelle_shell::system::displays::connected()
+            .into_iter()
+            .map(|display| DisplayChoice {
+                id: display.id,
+                name: display.name,
+                width: display.monitor.screen.right - display.monitor.screen.left,
+                height: display.monitor.screen.bottom - display.monitor.screen.top,
+                primary: display.primary,
+            })
+            .collect(),
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// The page of Windows Settings with that switch: "Animation effects" on
@@ -391,15 +435,25 @@ fn main() {
             // The open window checks for updates itself; a background update
             // started meanwhile has nothing to do.
             if !args.iter().any(|arg| arg == UPDATE_ARG) {
+                let weather = args.iter().any(|arg| arg == navigation::WEATHER_ARG);
+                if weather {
+                    app.state::<navigation::Navigation>().request_weather();
+                }
                 show_window(app);
                 // A window just opened reads the section for itself.
                 if let Some(section) = section {
                     let _ = app.emit("show-section", section);
                 }
+                if weather {
+                    let _ = app.emit(navigation::EVENT, ());
+                }
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate::default())
+        .manage(navigation::Navigation::new(
+            env::args().any(|arg| arg == navigation::WEATHER_ARG),
+        ))
         .manage(weather::LocationRequest::default())
         .manage(weather_cities::CitySearch::default())
         .setup(move |app| {
@@ -412,6 +466,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            log_frontend_error,
+            navigation::settings_target,
             default_config,
             set_config,
             get_autostart,
@@ -438,7 +494,9 @@ fn main() {
             search::suspend_search_hotkey,
             search::rebuild_search_index,
             search::clear_search_history,
-            search::initial_section
+            search::initial_section,
+            wallpapers::slideshow::wallpaper_slideshow,
+            wallpapers::slideshow::set_wallpaper_slideshow
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {

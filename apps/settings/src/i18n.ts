@@ -7,13 +7,27 @@ import hi from "./i18n/hi.json";
 import ar from "./i18n/ar.json";
 import bn from "./i18n/bn.json";
 import pt from "./i18n/pt.json";
+import ru from "./i18n/ru.json";
 
 export type Texts = typeof en;
 export type ResolvedLanguage = Exclude<Language, "auto">;
-const TEXTS: Record<ResolvedLanguage, Texts> = { en, es, fr, zh, hi, ar, bn, pt };
+const TEXTS: Record<ResolvedLanguage, Texts> = {
+  en,
+  es,
+  fr,
+  zh,
+  hi,
+  ar,
+  bn,
+  pt,
+  ru,
+};
 
 /** Autonyms keep the language picker usable after an accidental selection. */
-export const LANGUAGE_OPTIONS: readonly { value: ResolvedLanguage; label: string }[] = [
+export const LANGUAGE_OPTIONS: readonly {
+  value: ResolvedLanguage;
+  label: string;
+}[] = [
   { value: "en", label: "English" },
   { value: "es", label: "Español" },
   { value: "fr", label: "Français" },
@@ -22,9 +36,13 @@ export const LANGUAGE_OPTIONS: readonly { value: ResolvedLanguage; label: string
   { value: "ar", label: "العربية" },
   { value: "bn", label: "বাংলা" },
   { value: "pt", label: "Português" },
+  { value: "ru", label: "Русский" },
 ];
 
-export function resolveLanguage(language: Language, systemLanguage: string): ResolvedLanguage {
+export function resolveLanguage(
+  language: Language,
+  systemLanguage: string,
+): ResolvedLanguage {
   if (language !== "auto") return language;
   const primary = systemLanguage.toLowerCase().split(/[-_]/)[0];
   return Object.hasOwn(TEXTS, primary) ? primary as ResolvedLanguage : "en";

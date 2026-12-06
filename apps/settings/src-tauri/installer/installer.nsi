@@ -168,6 +168,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
 ; Installer pages, must be ordered as they appear
+!include "${MUELLE_INSTALLER_DIRECTORY}\privacy-page.nsh"
 ; 1. Welcome Page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
@@ -179,6 +180,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 ; 3. Install mode (if it is set to `both`)
+Page custom MuellePrivacyPage MuellePrivacyLeave
+
 !if "${INSTALLMODE}" == "both"
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
   !insertmacro MULTIUSER_PAGE_INSTALLMODE

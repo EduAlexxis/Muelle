@@ -9,6 +9,16 @@
 mod appearance;
 #[path = "../../../apps/dock/src/gfx.rs"]
 mod gfx;
+// The shared graphics diagnostics include the production mascot art.
+// This dependency is test-only; the menu diagnostic executable stays unchanged.
+#[cfg(test)]
+#[path = "../../../apps/dock/src/mascot.rs"]
+mod mascot;
+#[cfg(test)]
+mod app {
+    // Like spike_mascot, this probe has no live Dock/interactive companion.
+    pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
+}
 #[path = "../../../apps/dock/src/menu.rs"]
 mod menu;
 #[path = "../../../apps/dock/src/scene.rs"]

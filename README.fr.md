@@ -74,9 +74,12 @@ Agrandissement fluide, aperçus des fenêtres en direct et effet génie facultat
   Claude Code, Codex, OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI et
   Antigravity. Z.ai affiche ses quotas sur 5 heures et sur une semaine ; les
   quotas Gemini Pro et Flash s'affichent séparément quand ils sont disponibles.
+  Claude utilise la connexion Code, avec un secours local Desktop si le compte
+  et l'organisation sont vérifiés et si la mesure date de moins de 20 minutes.
+  Aucune session de navigateur ni aucun déchiffrement des identifiants Desktop.
 - Une app Réglages avec changements en direct et effet génie configurable.
-  Huit langues : anglais, espagnol, français, chinois simplifié, hindi, arabe,
-  bengali et portugais. Choisissez une langue ou suivez automatiquement Windows.
+  Neuf langues : anglais, espagnol, français, chinois simplifié, hindi, arabe,
+  bengali, portugais et russe. Choisissez une langue ou suivez automatiquement Windows.
 
 L'effet génie est **activé par défaut** et se désactive dans Réglages →
 Fenêtres. Tant qu'il est activé, Muelle désactive temporairement les

@@ -8,8 +8,6 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [Unreleased]
 
-## [0.1.27]
-
 ### English
 
 - Updates, release notes and the project link now come from
@@ -59,6 +57,639 @@ copia la sección de la versión que se publica a la release de GitHub.
   calculator, web and keyword searches, and offline definitions once the
   dictionary is added. It follows the dock's theme and language, and Settings →
   Search configures it. Turn it off there to get Windows Search back.
+- Fixed weather remaining on “Checking weather…” after startup: the glass
+  recovery timer shared the weather timer's ID and intercepted its updates.
+
+- Settings → Dock → Apps shown can show running apps from all displays or only
+  each Dock's own display (#142). Pins remain available everywhere; minimized
+  windows, indicators and activation follow that scope without monitor polling.
+
+- Glass recovery now renews the window's DWM host permission and backdrop on
+  theme/power changes, with three bounded startup checks for cold-boot timing
+  issues (#136). The selected theme is preserved during Windows' solid fallback.
+
+- The hidden-icons flyout no longer slides up from the bottom of the screen
+  before reaching the menu bar's arrow: it stays out of sight while Windows
+  opens it and fades in right under the arrow, against the menu bar and on
+  the display whose arrow was clicked. It no longer slides down when it
+  closes either: it goes at once. The taskbar's "Show hidden icons"
+  tooltip no longer shows at the bottom of the screen when it closes, nor its
+  first icon's tooltip over the menu bar when it opens.
+- Clicking an app with several windows shows them to pick from, as on the
+  Windows taskbar, instead of bringing them all to the front. With one window,
+  a click still brings it to the front or minimizes it.
+- The Genie restore ends on a sharp window: its last frame, which stays up
+  while the window repaints, now uses a full-resolution copy instead of the
+  half-resolution one the animation flies (#138). The copy is compressed
+  without loss, about 0.8 MB for a 1080p window.
+
+### Español
+
+- Corregido el clima atascado en «Consultando clima…» tras arrancar: el
+  temporizador del cristal compartía el identificador del clima e interceptaba sus avisos.
+
+- Ajustes → Dock → Apps que se muestran permite mostrar las apps de todas las pantallas
+  o solo las de cada Dock (#142). Los anclajes siguen disponibles; las ventanas
+  minimizadas, los indicadores y la activación respetan el filtro sin sondeo.
+
+- La recuperación del cristal renueva el permiso de la ventana en DWM y el fondo
+  al cambiar tema o energía, con tres comprobaciones acotadas al arrancar (#136).
+  El tema elegido se conserva durante el modo opaco temporal de Windows.
+
+- El panel de iconos ocultos ya no sube desde el pie de la pantalla antes de
+  llegar a la flecha de la barra superior: queda oculto mientras Windows lo
+  abre y aparece con un fundido justo bajo la flecha, pegado a la barra
+  superior y en la pantalla cuya flecha se pulsó. Tampoco baja deslizándose
+  al cerrarse: desaparece al instante. La ayuda "Mostrar iconos
+  ocultos" de la barra de tareas ya no aparece al pie de la pantalla al
+  cerrarlo, ni la de su primer icono sobre la barra superior al abrirlo.
+- Al hacer clic en una app con varias ventanas se muestran para elegir una,
+  como en la barra de tareas de Windows, en lugar de traerlas todas al frente.
+  Con una sola ventana, el clic la sigue trayendo al frente o minimizándola.
+- La restauración con efecto genio termina con la ventana nítida: su último
+  fotograma, que se mantiene mientras la ventana se vuelve a dibujar, usa una
+  copia a resolución completa en lugar de la de media resolución con la que
+  vuela la animación (#138). La copia se guarda comprimida sin pérdida, unos
+  0,8 MB para una ventana de 1080p.
+
+## [0.1.32]
+
+### English
+
+- The optional menu bar music visualizer now follows real output levels
+  instead of a repeating animation. One shared reader samples at most 20
+  times per second and stops when paused, hidden, muted or Windows animations
+  are disabled. It reads output levels without capturing audio samples.
+
+- The music notch adjusts its width to the track title, and the optional
+  visualizer adds four animated bars beside it.
+
+- New Settings → Dock → *Follow the focused window*, off by default. With
+  multiple displays, the menu bar appears only on the display of the window
+  you are using. A Dock that hides automatically or intelligently moves there;
+  an always-visible Dock stays put.
+
+- The Dock can optionally appear on every display, with independent hover and
+  full-screen behavior on each one.
+
+- Folders opened from the Dock now use the default file manager configured in
+  Windows. If a replacement is installed, the File Explorer pin opens This PC
+  with it; otherwise, behavior stays the same. “Show in folder” still uses
+  File Explorer.
+
+- The hidden-icons flyout stays under the menu bar's arrow when its icons
+  change while it is open. Quitting an app from its tray menu took the flyout
+  to the bottom of the screen, where the taskbar would be.
+- New Settings → Dock → *Follow the focused window*, off by default: with more
+  than one display, the menu bar shows only on the display of the window you
+  are working in, and a Dock that hides automatically or intelligently moves
+  there. The other displays give the menu bar's strip to their windows, which
+  maximize to the full height. An always-visible Dock stays put, so its own
+  reserved space does not move at every switch.
+- New Settings → Dock → *Divider after pinned apps*, off by default: a
+  divider sets running apps that are not pinned apart from pinned ones.
+
+### Español
+
+- El visualizador de música opcional sigue el nivel real de salida, en lugar
+  de una animación repetitiva. Un único lector consulta como máximo 20 veces/s
+  y se detiene en pausa, oculto, silenciado o sin animaciones de Windows. Lee
+  la mezcla de la salida predeterminada, sin capturar muestras de audio.
+- El panel de iconos ocultos se queda bajo la flecha de la barra superior
+  aunque cambien sus iconos con él abierto. Al salir de una app desde su menú
+  de bandeja, el panel bajaba al pie de la pantalla, donde iría la barra de
+  tareas.
+- Nuevo Ajustes → Dock → *Seguir a la ventana activa*, desactivado por
+  defecto: con más de una pantalla, la barra superior solo aparece en la de la
+  ventana en la que trabajas, y un Dock que se oculta de forma automática o
+  inteligente se mueve allí. Las demás pantallas ceden la franja de la barra
+  a sus ventanas, que se maximizan a toda la altura. Un Dock siempre visible
+  se queda donde está, para no mover su espacio reservado en cada cambio.
+- Nuevo Ajustes → Dock → *Separador tras las apps fijadas*, desactivado por
+  defecto: un separador aparta las apps abiertas que no están fijadas de las
+  fijadas.
+
+## [0.1.31]
+
+### English
+
+- A hidden Dock now comes out while an app asks for attention (a new message,
+  for example), so its bounce and badge can be seen, and hides again when the
+  bounce ends (#120). Not over full-screen apps or during Alt+Tab.
+
+- The menu bar no longer scans every running process on the UI thread each
+  time it refreshes to find which AI clients are open: a worker does it, at
+  most every 3 seconds. Each scan took 8-23 ms and ran several times per window
+  event, and minimizing a window no longer redraws the menu bar (#120).
+
+- Moving the Dock to a display with another scale no longer logs "the dock was
+  busy" lines: those were Windows reporting the Dock's own move, which already
+  handles the new display. The weather popup now closes with that move (#120).
+
+- The genie no longer jumps when it starts: the stand-in of a minimizing window
+  now sits exactly where the window was, without its invisible borders. A
+  maximized window (File Explorer most of all) showed it a few pixels off and
+  larger for a frame. Opening it again,
+  the last frame of the genie now stays until the window has painted, instead
+  of showing it blank for a frame (#120).
+
+- Right-clicking a menu bar tray icon now hands the app the temporary foreground
+  permission needed to open its menu (#122). Electron apps could receive the
+  callback successfully but refuse to show the menu. The real-input regression
+  checks an actual menu in a separate process, not just delivery of the callback.
+
+- Wallpaper previews fill four independent masonry columns, avoiding repeated
+  aligned rows without adding resize observers or background work.
+- Accessory battery now reads the Compx 2.4 GHz receiver of the Redragon M916
+  PRO 1K mouse (3554:F5D5), using read-only link and battery queries.
+
+### Español
+
+- El Dock oculto sale mientras una app pide atención (un mensaje nuevo, por
+  ejemplo), para que se vean su rebote y su insignia, y vuelve a ocultarse al
+  terminar el rebote (#120). No sale sobre apps a pantalla completa ni durante
+  Alt+Tab.
+
+- La barra superior ya no recorre todos los procesos en el hilo de la interfaz
+  en cada actualización para saber qué clientes de IA están abiertos: lo hace un
+  hilo aparte, como mucho cada 3 segundos. Cada recorrido tardaba 8-23 ms y se
+  repetía varias veces por evento de ventana. Además, minimizar una ventana ya
+  no redibuja la barra superior (#120).
+
+- Llevar el Dock a una pantalla con otra escala ya no escribe líneas de «el dock
+  estaba ocupado» en el registro: eran avisos de Windows por el propio
+  movimiento del Dock, que ya atiende la pantalla nueva. El popup del clima se
+  cierra con ese movimiento (#120).
+
+- El efecto genio ya no da un salto al empezar: la copia de la ventana que se
+  minimiza queda exactamente donde estaba, sin sus bordes invisibles. Con una
+  ventana maximizada (sobre todo el Explorador de archivos) aparecía unos
+  píxeles desplazada y más grande durante un fotograma. Al volver a abrirla, el
+  último fotograma del genio espera
+  a que la ventana se pinte, en vez de dejarla ver en blanco un instante (#120).
+
+- El clic derecho en un icono de la bandeja cede a la app el permiso temporal
+  para abrir su menú (#122). Las apps Electron podían recibir el aviso sin
+  mostrarlo. La prueba con un clic real comprueba que se abre un menú en otro
+  proceso, además de comprobar que llega el aviso.
+
+- Los fondos se reparten en cuatro columnas masonry independientes, evitando
+  filas repetidas sin añadir observadores de tamaño ni trabajo en segundo plano.
+- La batería de accesorios ahora lee el receptor Compx 2.4 GHz del ratón
+  Redragon M916 PRO 1K (3554:F5D5), con consultas de solo lectura de enlace y batería.
+
+## [0.1.30]
+
+### English
+
+- The empty Dock context menu can now open Windows Settings, alongside Task
+  Manager and Taskbar settings.
+
+- All seven pet previews in Settings now walk, blink, hop, lift weights and change expression,
+  with a different routine for each character. They use the Dock's own artwork,
+  including its hand-aligned lifting rig, pause outside the visible area and respect reduced motion.
+
+- Fixed Muelle closing by itself every few minutes or hours with a heap
+  corruption error (0xC0000374, issue #114). Every crash happened inside
+  Windows' UI Automation, while it delivered a property change of a taskbar
+  icon to Muelle. Muelle no longer subscribes to those changes: the menu bar's
+  tray icons still follow icons being added, removed, hidden or changed,
+  through the taskbar's structure changes and Windows' icon settings.
+
+- The menu bar shows an airplane instead of the no-internet icon while airplane
+  mode is on (issue #111). It follows Windows automatically, on Windows 10 and
+  11: Windows reports the change, nothing is polled. Turning Wi-Fi back on in
+  airplane mode shows the Wi-Fi connection, as Windows does.
+
+- Pointer handoff between the Dock and menu bar releases leftover Dock capture
+  when no press or drag is active (#109). Primary and secondary bar clicks no
+  longer implicitly activate their persistent windows. Active gestures and the
+  music popup's explicit keyboard focus keep their existing behavior.
+
+- Dropping drive roots or folders ending in a backslash onto an app preserves
+  separate file arguments (issue #106). Browser profiles and recent items share
+  Windows argument escaping; Show in Explorer uses the native selection API.
+
+- Settings can save again when `config.json` became unreadable (issue #98).
+  An empty, zero-filled or otherwise broken file made every save fail, so no
+  setting could change. The broken file is now kept as `config.json.corrupt`
+  and the save starts from the defaults. A byte order mark (added by older
+  Notepad and PowerShell 5.1) no longer makes a valid file unreadable, and
+  saves reach the disk before replacing the file, so a power cut cannot leave
+  it empty. The error details no longer mix Spanish into other languages: they
+  are in English, like the Windows messages they include.
+
+- Windows 10 shows the laptop battery percentage in the menu bar automatically
+  (issue #112). Windows 11 keeps following its native percentage preference.
+  No new Settings switch or battery polling is added.
+
+- Dock icons show the progress bars apps put on their taskbar button: a
+  download in a browser, a copy in Explorer, an installer. The bar runs along
+  the bottom of the icon, green while working, yellow when paused and red on
+  an error; a bar with no known amount pulses. As with overlay icons, an app
+  that was already running when the Dock started shows its bar after it is
+  restarted.
+
+- Claude's usage now shows with only Claude Desktop signed in (issue #101).
+  Current Desktop versions write their log to `%LOCALAPPDATA%\Claude\logs`,
+  outside their data folder, so the reader never found the account and showed
+  `—`. Claude Code and Desktop remain one Claude indicator: Code's reading
+  first, Desktop's recent local reading otherwise.
+
+- Hovering a window's preview briefly shows a live, full-size stand-in at its
+  screen position, including minimized windows. Leaving the card, Escape or a
+  selection removes it. DWM maintains the content; the original window keeps
+  its focus, placement and minimized state, with no capture loop or extra timer.
+
+- Next and Previous on a YouTube or browser video keep the music popup open.
+  The browser drops its media session for a second or two while the next
+  video loads; the menu bar now keeps showing the last track for up to
+  4 seconds instead of closing the popup and emptying the bar.
+
+- Appearance's wallpaper gallery offers an opt-in automatic rotation switch
+  and a 1–10 minute interval selector. Windows schedules changes even with Muelle closed,
+  using verified originals downloaded once. Disabling keeps the visible image;
+  selecting a still image stops rotation. No background polling is added.
+  Preparation now reports verified-image progress; retry resumes the failed
+  operation from cache. Preview-read failures no longer misreport activation,
+  and Windows state verification tolerates a brief transition. New timing
+  defaults to 4 minutes; existing Windows preferences are preserved.
+
+- A Dock that stays frozen is now replaced: after about 20 seconds the
+  Windows taskbar comes back as before, and after about a minute the frozen
+  Dock is closed and a new one starts. A frozen Dock kept its windows on top
+  and its mouse hook, which could make the mouse lag. A replacement that
+  freezes again within 10 minutes is closed without restarting, and a Dock
+  paused in a debugger is never closed.
+
+- Clicks or animation ends discarded while the Dock was busy are now written
+  to muelle.log with a running count, instead of only to a console a release
+  build doesn't have.
+
+- Russian now works everywhere: choosing Русский in Settings no longer falls
+  back to the Windows language, and the Dock, menu bar and weather are
+  translated. Windows set to Russian selects it automatically. A test now
+  checks that every language Settings offers is known to the Dock.
+
+- AI usage no longer stops refreshing for good if its helper process hangs:
+  the helper is stopped after 60 seconds and the next refresh runs as usual.
+
+- At startup the Dock checks whether each pinned app still exists once
+  instead of twice.
+
+- Settings writes errors it recovers from quietly to muelle.log, so bug
+  reports include them.
+
+- The code-signing guide referenced by the release and WinGet workflows is
+  now in the repository as CODE-SIGNING.md.
+
+- Alt+Tab hides and pauses the persistent mascot, then resumes the same pose,
+  animations and remaining action time. Menu-bar layout changes preserve its
+  position wherever it fits; otherwise its path is constrained to the free
+  space. With no room it waits hidden, without polling or a running action timer.
+
+### Español
+
+- El menú contextual del espacio vacío del Dock ahora puede abrir Ajustes de
+  Windows, además del Administrador de tareas y la configuración de la barra
+  de tareas.
+
+- Las siete mascotas de Ajustes ahora caminan, parpadean, saltan, levantan pesas y cambian de
+  expresión, cada una con su propia rutina. Usan los dibujos del Dock, se pausan
+  fuera del área visible y respetan la opción de reducir movimiento. Las pesas
+  usan la misma animación del Dock, con las manos alineadas sobre la barra.
+
+- Se corrigió que Muelle se cerrara solo cada pocos minutos u horas con un
+  error de corrupción del heap (0xC0000374, issue #114). Todos los cierres
+  ocurrían dentro de UI Automation de Windows, mientras entregaba a Muelle un
+  cambio de propiedad de un icono de la barra de tareas. Muelle ya no se
+  suscribe a esos cambios: los iconos de la bandeja en la barra superior
+  siguen reflejando los que se añaden, quitan, ocultan o cambian, a través de
+  los cambios de estructura de la barra de tareas y de los ajustes de iconos
+  de Windows.
+
+- La barra superior muestra un avión en lugar del icono de sin internet mientras
+  el modo avión está activado (issue #111). Sigue a Windows automáticamente, en
+  Windows 10 y 11: Windows avisa del cambio, no se consulta periódicamente. Si
+  se vuelve a encender el Wi-Fi en modo avión, se muestra la conexión Wi-Fi,
+  como hace Windows.
+
+- Al pasar del Dock a la barra superior, se libera una captura pendiente si ya
+  no hay pulsación ni arrastre activo (#109). Los clics en la barra principal y
+  sus copias no activan sus ventanas persistentes. Se conservan los gestos
+  activos y el foco de teclado que solicita el popup de música.
+
+- Arrastrar raíces de unidades o carpetas terminadas en barra invertida a una
+  app conserva los argumentos separados (issue #106). Los perfiles y elementos
+  recientes comparten el escape; Mostrar en el Explorador usa la API nativa.
+
+- Ajustes vuelve a poder guardar cuando `config.json` quedó ilegible (issue
+  #98). Un archivo vacío, lleno de ceros o dañado hacía fallar todos los
+  guardados, así que ningún ajuste se podía cambiar. Ahora el archivo dañado
+  se conserva como `config.json.corrupt` y el guardado parte de los valores
+  por defecto. Una marca BOM (la añaden el Bloc de notas antiguo y PowerShell
+  5.1) ya no impide leer un archivo válido, y cada guardado llega al disco
+  antes de reemplazar el archivo, así que un apagón no puede dejarlo vacío.
+  Los detalles del error ya no mezclan español con otros idiomas: están en
+  inglés, como los mensajes de Windows que incluyen.
+
+- Windows 10 muestra automáticamente el porcentaje de batería del portátil
+  en la barra superior (issue #112). Windows 11 conserva su preferencia nativa.
+  No se añaden interruptores ni consultas periódicas de batería.
+
+- Los iconos del Dock muestran las barras de progreso que las apps ponen en
+  su botón de la barra de tareas: una descarga en el navegador, una copia en
+  el Explorador, un instalador. La barra recorre la parte baja del icono,
+  verde mientras avanza, amarilla en pausa y roja ante un error; una barra
+  sin cantidad conocida late. Como con los iconos superpuestos, una app que
+  ya estaba abierta cuando arrancó el Dock muestra su barra al reiniciarla.
+
+- El uso de Claude ya se muestra con solo Claude Desktop (issue #101). Las
+  versiones actuales de Desktop escriben su registro en
+  `%LOCALAPPDATA%\Claude\logs`, fuera de su carpeta de datos, y el lector no
+  encontraba la cuenta y mostraba `—`. Claude Code y Desktop siguen siendo un
+  solo indicador de Claude: primero la lectura de Code y, si no hay, la lectura
+  local reciente de Desktop.
+
+- Al pasar por una miniatura se muestra brevemente la ventana a tamaño real,
+  también si está minimizada. Salir, pulsar Escape o seleccionar la retira.
+  DWM mantiene el contenido; la ventana original conserva su foco, posición
+  y estado, sin capturas periódicas ni temporizadores adicionales.
+
+- Siguiente y Anterior en un vídeo de YouTube o del navegador ya no cierran
+  la ventana de música. El navegador cierra su sesión multimedia uno o dos
+  segundos mientras carga el siguiente vídeo; la barra superior ahora sigue
+  mostrando la última canción hasta 4 segundos en vez de cerrar la ventana y
+  vaciarse.
+
+- La galería de Apariencia incluye cambio automático opcional cada 1–10 minutos.
+  Windows alterna los originales verificados descargados una vez, incluso con
+  Muelle cerrado. Apagarlo conserva la imagen visible; elegir un fondo fijo
+  detiene la rotación. No se añaden consultas periódicas.
+  La preparación muestra el progreso de imágenes verificadas y Reintentar
+  reanuda la operación desde la caché. Un fallo al leer la previsualización ya
+  no se confunde con un fallo de activación; la comprobación de Windows admite
+  una transición breve. El intervalo predeterminado es de 4 minutos; se conserva
+  el intervalo que el usuario ya haya elegido en Windows.
+
+- Un Dock que se queda congelado ahora se reemplaza: a los 20 segundos vuelve
+  la barra de tareas de Windows, como antes, y al minuto se cierra el Dock
+  congelado y se inicia uno nuevo. Un Dock congelado mantenía sus ventanas
+  encima y su gancho del ratón, que podía ralentizar el puntero. Un reemplazo
+  que se congela otra vez antes de 10 minutos se cierra sin reiniciarse, y un
+  Dock detenido en un depurador nunca se cierra.
+
+- Los clics o finales de animación descartados mientras el Dock estaba ocupado
+  se anotan en muelle.log con un recuento, no solo en una consola que la
+  versión publicada no tiene.
+
+- El ruso funciona en todas partes: elegir Русский en Ajustes ya no vuelve al
+  idioma de Windows, y el Dock, la barra superior y el tiempo están
+  traducidos. Con Windows en ruso se elige automáticamente. Una prueba
+  comprueba que el Dock conoce cada idioma que ofrece Ajustes.
+
+- El uso de IA ya no deja de actualizarse para siempre si su proceso auxiliar
+  se cuelga: se detiene a los 60 segundos y la siguiente actualización sigue.
+
+- Al iniciar, el Dock comprueba una sola vez, no dos, si cada app anclada
+  sigue instalada.
+
+- Ajustes anota en muelle.log los errores de los que se recupera sin avisar,
+  para que los informes de errores los incluyan.
+
+- La guía de firma de código que citan los flujos de publicación y WinGet
+  está ahora en el repositorio como CODE-SIGNING.md.
+
+- Alt+Tab oculta y pausa la mascota permanente; después retoma la misma pose,
+  animaciones y tiempo restante. Los cambios de espacio de la barra conservan
+  su posición siempre que quepa y limitan el recorrido cuando sea necesario.
+  Sin espacio espera oculta, sin sondeos ni temporizador de acciones activo.
+
+## [0.1.29]
+
+### English
+
+- AI usage no longer draws an empty quota ring when no quota is available.
+  Claude can fall back to Desktop's local quota history when the account and
+  organization match and the observation is at most 20 minutes old. Both sources
+  appear as Claude with the available session and weekly limits. No Desktop
+  credentials are decrypted, no extra requests are sent, and reset times are
+  never guessed.
+
+- Fixed the Dock sometimes crashing at sign-in and never appearing, leaving
+  the Windows taskbar. Worker threads leaving COM's multithreaded apartment
+  could make Windows unload dcomp.dll while the Dock's compositor was still
+  being created on another thread. The apartment now stays alive for the
+  whole process, as Microsoft recommends.
+
+- Faster start at sign-in: the Dock no longer waits for its watchdog to launch
+  (antivirus held that launch 1.6 s on the critical path), and the menu bar
+  starts after the Dock's first frame, since it waits on Explorer for 2-5 s
+  while Windows signs in. The Windows taskbar is still hidden only once the
+  watchdog is watching. Windows' own input, Start and Search hosts no longer
+  count as a full-screen app; their empty screen-sized window hid the Dock for
+  12 s after sign-in. The log now notes how long Windows took to run Muelle
+  and which program was in front when the Dock hid.
+
+- Weather temperatures can be displayed in Celsius or Fahrenheit from
+  Settings → Dock → Weather. The choice applies to the card, popup, hourly/daily
+  forecasts and feels-like values with either provider. Switching units reuses
+  cached data and preserves the selected forecast without another request.
+
+- Activating or launching an app from the Dock dismisses an active Windows
+  shell panel first, so Quick Settings no longer keeps focus over the app.
+  The wait for panel dismissal stays off the Dock's activation thread.
+
+- Settings retries brief Windows file-replacement blocks and keeps the previous
+  config intact on persistent failures. The save warning offers error details
+  and a retry action. Dock sliders publish the latest choice during a drag,
+  without reconfiguring the menu bar for each size or spacing step (#98).
+
+- Graphics initialization keeps Direct3D/Direct2D thread protection when sharing
+  devices with Windows Composition. Startup phase/error diagnostics and watchdog
+  exit codes help investigate native crashes; release PDBs are archived separately
+  from the installer. This hardens startup without claiming a confirmed cause for
+  the intermittent access violation reported in #100.
+
+- Santa's cap has a connected folded tip and pompom, shared by the Dock and
+  Settings preview. Every Dock mascot can do three weightlifting repetitions
+  with coordinated arms, grounded feet and all-white weights.
+  Shoulder anchors, grips and lift heights fit each character; the bar stays
+  below faces and beards, without duplicated hands or plates below the feet.
+  Menu-bar visits include the same exercise, sized to the bar with room for plates.
+  The compositor runs the animation; interruptions and reduced motion clear it.
+
+- Alt+Tab keeps the weather tile visible with the Dock instead of leaving an
+  empty slot. Forecast demand pauses during switching, and queued weather input
+  cannot take over the switcher's hover or open another panel over it. Closing
+  the switcher resumes refreshes even when no selected app redraws the Dock.
+
+- Window previews stay open when crossing a neighboring Dock icon and update
+  in place when sessions open or close. Card changes cancel stale clicks so a
+  different terminal or PuTTY session cannot be selected or closed by mistake.
+
+- Santa joins the pixel-art mascots with a red cap and suit, ivory beard,
+  waving hand and gold buckle. It shares all event actions and companion walks,
+  and is enabled/selected by default for new configurations. Existing character
+  and visibility choices are preserved; Settings previews match the Dock sprite.
+
+- Weather automatically falls back to MET Norway during temporary Open-Meteo
+  failures, with independent provider cooldowns, a bounded persistent cache and
+  conditional requests. No API key, parallel requests or extra background timer.
+  Manual city lookups retain their time zone; unavailable backup fields remain
+  absent instead of being estimated. Weather source credits and privacy are updated.
+
+### Español
+
+- Uso de IA ya no dibuja un anillo de cuota vacío cuando no hay datos.
+  Claude puede usar como respaldo el historial local de Desktop si coinciden
+  cuenta y organización y la muestra no supera los 20 minutos. Ambas fuentes
+  aparecen como Claude con sus límites de sesión y semana. No se descifran
+  credenciales de Desktop, no se añaden peticiones ni se inventan horas de reinicio.
+
+- Corregido el Dock que a veces fallaba al iniciar sesión y no llegaba a
+  aparecer, dejando la barra de Windows. Los hilos auxiliares que salían del
+  apartamento COM multihilo podían hacer que Windows descargara dcomp.dll
+  mientras el compositor del Dock se creaba en otro hilo. Ahora ese
+  apartamento se mantiene vivo todo el proceso, como recomienda Microsoft.
+
+- Arranque más rápido al iniciar sesión: el Dock ya no espera a que se lance
+  su proceso guardián (el antivirus retenía ese lanzamiento 1,6 s en el camino
+  crítico), y la barra superior arranca tras el primer fotograma del Dock,
+  porque espera a Explorer 2-5 s mientras Windows inicia la sesión. La barra
+  de Windows sigue ocultándose solo cuando el guardián ya vigila. Los procesos
+  de Windows de entrada de texto, Inicio y Búsqueda ya no cuentan como app a
+  pantalla completa; su ventana vacía del tamaño de la pantalla ocultaba el
+  Dock 12 s tras iniciar sesión. El registro anota ahora cuánto tardó Windows
+  en ejecutar Muelle y qué programa estaba al frente cuando el Dock se ocultó.
+
+- El clima permite elegir Celsius o Fahrenheit en Ajustes → Dock → Clima.
+  La unidad se aplica a la tarjeta, popup, horas, días y sensación térmica con
+  ambos proveedores. Cambiarla reutiliza la caché y conserva la selección del
+  pronóstico sin realizar otra consulta.
+
+- Al activar o abrir una app desde el Dock, primero se cierra el panel activo
+  del shell de Windows, para que Ajustes rápidos no retenga el foco sobre la app.
+  La espera de cierre no bloquea el hilo de activación del Dock.
+
+- Ajustes reintenta bloqueos breves de Windows al reemplazar la configuración
+  y conserva el archivo anterior si el error persiste. El aviso permite ver la
+  causa y reintentar. Los deslizadores aplican el último valor durante el arrastre,
+  sin reconfigurar la barra superior en cada cambio de tamaño o separación (#98).
+
+- La inicialización gráfica conserva la protección entre hilos de Direct3D y
+  Direct2D al compartir dispositivos con el compositor. Nuevas trazas de inicio,
+  códigos de salida y símbolos PDB separados del instalador facilitan investigar
+  cierres nativos. Se refuerza el arranque sin atribuir todavía una causa confirmada
+  a la violación de acceso intermitente de #100.
+
+- El gorro de Papá Noel une el pliegue con el pompón en el Dock y en Ajustes.
+  Todas las mascotas pueden hacer tres levantamientos, con brazos coordinados,
+  pies apoyados y pesas completamente blancas. La animación usa el compositor
+  y se detiene al interrumpirse o desactivar las animaciones.
+  Los hombros, agarres y alturas se ajustan a cada personaje: la barra queda bajo
+  la cara y la barba, sin manos duplicadas ni discos por debajo de los pies.
+  Las visitas a la barra superior incluyen el ejercicio, adaptado a su tamaño
+  y con espacio para los discos.
+
+- Alt+Tab conserva la tarjeta del clima junto al Dock, sin dejar un hueco vacío.
+  Pausa las consultas durante el cambio y evita que eventos pendientes del clima
+  alteren la selección o abran otro panel sobre el selector de ventanas. Al salir,
+  reanuda las actualizaciones aunque ninguna selección redibuje el Dock.
+
+- Las previsualizaciones siguen abiertas al cruzar un icono vecino del Dock y
+  se actualizan al abrir o cerrar sesiones. Los cambios de tarjetas cancelan
+  clics pendientes para evitar seleccionar o cerrar otra sesión por error.
+
+- Papá Noel se incorpora a las mascotas pixel art con gorro y traje rojo, barba
+  blanca, mano que saluda y hebilla dorada. Comparte los eventos y paseos de las
+  demás mascotas y queda activo/seleccionado por defecto en configuraciones nuevas.
+  Conserva las elecciones guardadas; la preview de Ajustes usa el dibujo del Dock.
+
+- El clima usa MET Norway como respaldo ante fallos temporales de Open-Meteo,
+  con pausas por proveedor, caché persistente acotada y consultas condicionales.
+  Sin API key, peticiones paralelas ni temporizadores adicionales. Las ciudades
+  elegidas conservan su zona horaria; los campos ausentes del respaldo no se
+  inventan. Se actualizan los créditos y la política de privacidad.
+
+## [0.1.28]
+
+### English
+
+- The media panel follows the player that most recently starts playback. Paused
+  apps do not take over, and header arrows select another player without changing
+  playback. Transport and seeking stay scoped to the displayed session.
+
+- Custom popups use Windows' native blurred backdrop with a single translucent
+  tint, without an additional luminosity effect that makes them appear opaque.
+  Weather, media, AI usage, volume, context menus, groups and window previews share
+  the material; Frosted, Clear and Liquid Glass retain their differences and the
+  owner's light/dark palette. No extra shaders, captures or timers; disabled
+  transparency and energy saver keep the solid fallback.
+
+- Dock preferences add a 0–32 px screen-edge distance (8 px by default),
+  a fixed-display selector and a 24 px minimum icon size. Automatic display
+  behavior remains the default. A disconnected chosen display temporarily uses
+  the primary one without forgetting the preference; reconnects follow Windows
+  display events. Gap-aware input and hiding keep the edge-to-Dock path usable.
+
+- Enabled-by-default weather completes location setup from foreground Settings.
+  An unconfigured Dock card opens its location controls directly, including when
+  Settings is already open. Initial focus failures retry on real focus, never
+  after denied consent. No weather requests or network watcher before a location
+  is available; existing disabled preferences and manual cities are preserved.
+
+- Settings previews use the current Windows wallpaper, including its local cached
+  image when the original file was removed. Returning to Settings refreshes the
+  preview without polling, and pending reads cannot undo a newly selected wallpaper.
+- The website changelog handles Windows line endings and keeps prepared release
+  notes hidden until GitHub confirms publication.
+
+### Español
+
+- El panel multimedia sigue al reproductor que empieza a sonar más recientemente.
+  Las apps pausadas no lo reemplazan; las flechas de la cabecera permiten elegir
+  otro sin cambiar la reproducción. Los controles actúan solo sobre el mostrado.
+
+- Los popups usan el fondo desenfocado nativo de Windows con un único tinte
+  translúcido, sin el efecto adicional de luminosidad que los hacía parecer opacos.
+  Clima, multimedia, IA, volumen, menús, grupos y previews comparten el material;
+  Esmerilado, Transparente y Liquid Glass conservan sus diferencias y la paleta de
+  su superficie de origen. Sin shaders, capturas ni temporizadores adicionales;
+  sin transparencia o con ahorro de energía se mantiene la alternativa sólida.
+
+- Ajustes del Dock incorpora distancia al borde de 0–32 px (8 px por defecto),
+  elección de pantalla fija y tamaño mínimo de iconos de 24 px. Conserva la
+  pantalla automática por defecto; si la elegida se desconecta, usa la principal
+  sin olvidar la preferencia. Responde a eventos de Windows al reconectarla y
+  mantiene el recorrido de hover y ocultación al cambiar la distancia al borde.
+
+- El clima activo por defecto completa su ubicación desde Ajustes en primer plano.
+  La tarjeta sin configurar abre directamente ese apartado, incluso con Ajustes
+  ya abierto. Recupera fallos iniciales de foco al activarse la ventana, sin repetir
+  permisos denegados. Sin consultas ni observador de red hasta tener ubicación;
+  conserva las preferencias desactivadas y las ciudades manuales.
+
+- Las previews de Ajustes usan el fondo actual de Windows, incluida su copia local
+  cuando el original fue eliminado. Al volver a Ajustes se actualizan sin sondeos,
+  y una lectura pendiente no reemplaza un fondo recién elegido.
+- El changelog de la web interpreta los saltos de línea de Windows y oculta notas
+  de versiones preparadas hasta confirmar su publicación en GitHub.
+
+## [0.1.27]
+
+### English
+
+- Signing configurations require a shared product version supplied by CI; mismatched
+  product/version metadata is rejected before upload. The installer displays a privacy
+  notice and offers a first-install opt-out of automatic update checks and AI usage,
+  preserving existing settings. Public policies describe weather, city lookup and
+  wallpaper downloads. Production signing still requires SignPath activation.
+
+- Windows-visible tray icons appear beside Muelle’s caret and keep their native
+  left/right-click actions. Windows controls visibility; no extra setting.
+  The caret keeps its overflow popup without revealing the Windows taskbar.
+  Background event handling and shared snapshots avoid periodic tray polling.
 
 - AI quota errors no longer mistake forbidden Claude requests or temporarily
   locked credential files for logout. Gemini honors GEMINI_CLI_HOME and valid
@@ -68,6 +699,32 @@ copia la sección de la versión que se publica a la release de GitHub.
 - Hidden Dock recovery also watches the screen edge on single-monitor setups,
   so a covered input strip can recover without changing desktop focus. Reuses
   the shared observer; Always visible stops it when no menu bar needs it.
+
+- Settings shows more and says less. What the menu bar can show is a grid
+  of tiles, each a picture of it in the bar (the music island, AI usage
+  rings, a mouse and headphones with their charge, CPU, memory and network
+  speed, the bell, two displays) that lights up when on. The Dock's and the
+  menu bar's visibility are three pictures (always there, revealed at the
+  edge, stepping aside from a maximized window), and the Dock's fixed items
+  are their icons. The notch and bubble pictures show a real menu bar, with
+  the notch hanging from it and the bubbles inside it. Explanations moved to
+  tooltips.
+
+- The always-visible mascot is livelier: turned on, it says hello at once
+  with a double hop; on the Dock it walks further, hops, blinks and smiles
+  between shorter rests. Now and then it hops off and walks inside the menu
+  bar, smaller, in its free stretch, then comes back; with the Dock hidden by
+  a window, it still visits the bar. Only while the bar shows (automatic and
+  intelligent hiding respected) and with animations on; one timer between
+  acts, no polling. In the bar every character stands as tall (the crab,
+  the cat and the mochi were smaller). Hovering it makes it smile and hop;
+  clicking it, a loving face and two hops; it never takes the focus. Always
+  visible is now on by default.
+
+- Weather icons redrawn as the Weather apps show them: a glowing sun with
+  a warm gradient, soft clouds with depth, a crescent moon with stars, bright
+  rain, snowflakes, a lightning bolt and fog bands. The same 40 x 40
+  illustrations in the Dock and the forecast, drawn once per update.
 
 - Weather can be turned off from its Dock context menu; saves only that
   preference and stops its watchers/updates. Window previews are more compact,
@@ -269,6 +926,16 @@ copia la sección de la versión que se publica a la release de GitHub.
   cambiar de aplicación; apartar el puntero no lo cierra. Se despliega desde el altavoz
   y vuelve a plegarse en él. Sin dispositivo de
   salida sigue abriendo la página de sonido de Windows (issue #55).
+- Las configuraciones de firma exigen una versión común enviada por CI y rechazan
+  metadatos de producto o versión incorrectos antes de subir archivos. El instalador
+  muestra privacidad y permite desactivar consultas automáticas y uso de IA en una
+  instalación nueva, conservando los ajustes existentes. Las políticas describen clima,
+  ciudad y fondos. La firma de producción sigue pendiente de activación por SignPath.
+
+- Los iconos visibles de la bandeja de Windows aparecen junto al caret de Muelle
+  y conservan sus acciones de clic izquierdo/derecho. Windows controla cuáles
+  aparecen, sin ajustes adicionales. El caret mantiene su popup de iconos
+  ocultos sin mostrar la barra nativa; eventos y lectura compartida evitan sondeos periódicos.
 
 - Los errores de cuota ya no confunden rechazos de permisos de Claude ni archivos
   de sesión bloqueados temporalmente con un cierre de sesión. Gemini respeta
@@ -279,6 +946,34 @@ copia la sección de la versión que se publica a la release de GitHub.
   para recuperarse de una franja de entrada tapada sin cambiar el foco del
   escritorio. Reutiliza el observador compartido; Siempre visible lo detiene
   cuando tampoco lo necesita la barra superior.
+
+- Ajustes muestra más y explica menos. Lo que puede mostrar la barra
+  superior es una cuadrícula de tarjetas, cada una con su aspecto real en la
+  barra (la isla de música, los anillos de uso de IA, un ratón y unos
+  auriculares con su batería, CPU, memoria y red, la campana, dos
+  pantallas), que se ilumina al activarla. La visibilidad del Dock y de la
+  barra son tres dibujos (siempre visible, aparece en el borde, se aparta de
+  una ventana maximizada) y los elementos fijos del Dock son sus iconos. Las
+  explicaciones pasan a un tooltip. Los dibujos de muesca y burbuja muestran
+  una barra real, con la muesca colgando de ella y las burbujas dentro.
+
+- La mascota siempre visible tiene más vida: al activarla saluda al momento
+  con un doble salto; en el Dock camina más, salta, parpadea y sonríe entre
+  descansos más cortos. De vez en cuando se va de un salto y camina dentro de
+  la barra superior, más pequeña, por su hueco libre, y vuelve; con el Dock
+  oculto por una ventana, también visita la barra. Solo mientras la barra se
+  ve (respeta la ocultación automática e inteligente) y con animaciones
+  activadas; un temporizador entre actos, sin sondeos. En la barra todos los
+  personajes miden lo mismo (el cangrejo, el gato y el mochi salían más
+  pequeños). Al pasar el ratón sonríe y salta; al hacer clic, pone cara de
+  cariño y salta dos veces, sin quitar el foco. «Siempre visible» viene
+  activado por defecto.
+
+- Iconos del clima redibujados como los muestran las apps del Tiempo: un sol
+  luminoso con degradado cálido, nubes suaves con volumen, una luna creciente
+  con estrellas, lluvia brillante, copos de nieve, un rayo y bandas de niebla.
+  Las mismas ilustraciones en el Dock y en el pronóstico, dibujadas una vez
+  por actualización.
 
 - El clima se puede desactivar desde su menú contextual del Dock; guarda solo
   esa preferencia y detiene sus suscripciones/actualizaciones. Previews más

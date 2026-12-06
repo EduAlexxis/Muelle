@@ -19,8 +19,8 @@ use super::{
     App, CMD_CLOSE_WINDOW, CMD_EMPTY_BIN, CMD_END_TASK, CMD_FORGET_RECENT, CMD_HIDE_FIXED,
     CMD_JUMP, CMD_OPEN, CMD_QUIT_APP, CMD_QUIT_DOCK, CMD_REMOVE_FOLDER, CMD_REVEAL,
     CMD_RUN_AS_ADMIN, CMD_SETTINGS, CMD_SHOW_DESKTOP, CMD_TASK_MANAGER, CMD_TASKBAR_SETTINGS,
-    CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW, MAIN_WINDOW, MENU_TITLE_CHARS,
-    MENU_WINDOWS, MenuRequest, MenuTarget, Outside, Role, Stage,
+    CMD_TOGGLE_HIDING, CMD_TOGGLE_PIN, CMD_UNGROUP, CMD_WINDOW, CMD_WINDOWS_SETTINGS, MAIN_WINDOW,
+    MENU_TITLE_CHARS, MENU_WINDOWS, MenuRequest, MenuTarget, Outside, Role, Stage,
     events::menu_bar_refresh,
     lifecycle::{main_window, request_quit},
     preferences::{
@@ -39,6 +39,7 @@ pub(super) fn run_outside(outside: Outside) {
     };
     match outside {
         Outside::Open(id) => submit(ShellAction::Open { id }),
+        Outside::OpenWeatherSettings => submit(ShellAction::WeatherSettings),
         Outside::OpenStart => launcher::open_start_menu(),
         Outside::Activate(windows) => launcher::activate(&windows),
         Outside::Minimize(windows) => launcher::minimize(&windows),
@@ -77,17 +78,52 @@ pub(super) fn run_outside(outside: Outside) {
             let context = keyboard::Context::current();
             let layouts = keyboard::layouts(strings::text().keyboard);
             const SETTINGS: u32 = u32::MAX;
-            let mut items: Vec<MenuItem> = layouts
-                .iter()
-                .enumerate()
-                .map(|(index, layout)| MenuItem::Action {
-                    command: index as u32 + 1,
-                    label: layout.name.replace('&', "&&"),
-                    checked: context.is_some_and(|context| context.layout == layout.handle),
-                    enabled: context.is_some(),
-                    icon: None,
-                })
-                .collect();
+            // One "language: mode" choice per IME mode, so the choice says
+            // both what is typed and in which language; other layouts list
+            // their name alone.
+            let current_mode = context.and_then(|context| context.ime_mode());
+            let mut choices = Vec::new();
+            let mut items: Vec<MenuItem> = Vec::new();
+            for layout in &layouts {
+                let name = layout.name.replace('&', "&&");
+                use keyboard::ImeMode;
+                let modes: &[Option<ImeMode>] =
+                    if keyboard::ime_glyph(layout.handle, ImeMode::Katakana) == Some("カ") {
+                        // Japanese: hiragana, katakana, direct.
+                        &[
+                            Some(ImeMode::Native),
+                            Some(ImeMode::Katakana),
+                            Some(ImeMode::Direct),
+                        ]
+                    } else if keyboard::ime_glyph(layout.handle, ImeMode::Direct).is_some() {
+                        &[Some(ImeMode::Native), Some(ImeMode::Direct)]
+                    } else {
+                        &[None]
+                    };
+                for &mode in modes {
+                    let active = context.is_some_and(|context| context.layout == layout.handle);
+                    let (label, checked) = match mode {
+                        Some(mode) => {
+                            // The checked choice shows the exact mode,
+                            // width included ("ｶ", "Ａ").
+                            let current =
+                                current_mode.filter(|current| active && current.choice() == mode);
+                            let glyph = keyboard::ime_glyph(layout.handle, current.unwrap_or(mode))
+                                .unwrap_or("");
+                            (format!("{name}: {glyph}"), current.is_some())
+                        }
+                        None => (name.clone(), active),
+                    };
+                    choices.push((layout.handle, mode));
+                    items.push(MenuItem::Action {
+                        command: choices.len() as u32,
+                        label,
+                        checked,
+                        enabled: context.is_some(),
+                        icon: None,
+                    });
+                }
+            }
             if !items.is_empty() {
                 items.push(MenuItem::Separator);
             }
@@ -107,12 +143,12 @@ pub(super) fn run_outside(outside: Outside) {
                 submit(ShellAction::Open {
                     id: "ms-settings:regionlanguage".into(),
                 });
-            } else if let (Some(context), Some(layout)) = (
+            } else if let (Some(context), Some(&(layout, mode))) = (
                 context,
                 chosen
                     .and_then(|command| command.checked_sub(1))
-                    .and_then(|index| layouts.get(index as usize)),
-            ) && let Err(error) = context.request(layout.handle)
+                    .and_then(|index| choices.get(index as usize)),
+            ) && let Err(error) = context.choose(layout, mode)
             {
                 muelle_shell::log::line(&format!("cambiar teclado: {error}"));
                 shell_work::notify_not_started();
@@ -378,6 +414,7 @@ impl App {
                     MenuItem::Separator,
                     MenuItem::action(CMD_TASK_MANAGER, text().task_manager),
                     MenuItem::action(CMD_TASKBAR_SETTINGS, text().taskbar_settings),
+                    MenuItem::action(CMD_WINDOWS_SETTINGS, text().windows_settings),
                     MenuItem::Separator,
                     MenuItem::action(CMD_SETTINGS, text().settings),
                     MenuItem::Separator,
@@ -570,6 +607,7 @@ impl App {
                 CMD_SHOW_DESKTOP => Ok(Some(Outside::ShowDesktop)),
                 CMD_TASK_MANAGER => Ok(Some(Outside::Open("taskmgr.exe".into()))),
                 CMD_TASKBAR_SETTINGS => Ok(Some(Outside::Open("ms-settings:taskbar".into()))),
+                CMD_WINDOWS_SETTINGS => Ok(Some(Outside::Open("ms-settings:".into()))),
                 CMD_SETTINGS => Ok(Some(Outside::OpenSettings)),
                 _ => Ok(None),
             };

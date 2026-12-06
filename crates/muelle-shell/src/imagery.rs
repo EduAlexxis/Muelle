@@ -123,7 +123,6 @@ pub fn circular(image: IconImage) -> IconImage {
 /// small decoded preview leaves this function; its local path is not exposed.
 #[must_use]
 pub fn wallpaper_preview(window: isize) -> Option<IconImage> {
-    use std::{fs::File, io::Read};
     use windows::{
         Win32::{
             Foundation::{HWND, RPC_E_CHANGED_MODE},
@@ -193,8 +192,9 @@ pub fn wallpaper_preview(window: isize) -> Option<IconImage> {
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
+        let monitor_count = desktop.GetMonitorDevicePathCount().ok()?;
         let mut path = None;
-        for index in 0..desktop.GetMonitorDevicePathCount().ok()?.min(64) {
+        for index in 0..monitor_count.min(64) {
             let id = Text(desktop.GetMonitorDevicePathAt(index).ok()?);
             if id.0.is_null() {
                 continue;
@@ -207,17 +207,42 @@ pub fn wallpaper_preview(window: isize) -> Option<IconImage> {
                 break;
             }
         }
-        let path = path.filter(|path| !path.is_empty() && !path.starts_with(r"\\"))?;
-        let file = File::open(path).ok()?;
-        if file.metadata().ok()?.len() > 32 * 1024 * 1024 {
+        let path = path.filter(|path| !path.is_empty())?;
+        if let Some(image) = read_wallpaper_image(std::path::Path::new(&path)) {
+            return Some(image);
+        }
+        // Windows can retain a displayed image after its original was removed.
+        // Its shared local cache is only safe for a single or unified wallpaper;
+        // never substitute another monitor's image or a solid-color desktop.
+        let shared = monitor_count == 1 || {
+            let wallpaper = Text(desktop.GetWallpaper(PCWSTR::null()).ok()?);
+            !wallpaper.0.is_null() && wallpaper.0.to_string().ok()?.eq_ignore_ascii_case(&path)
+        };
+        if !shared {
             return None;
         }
-        let mut bytes = Vec::new();
-        file.take(32 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        decode(&bytes, 384, 40_000_000)
+        let cached = std::path::PathBuf::from(std::env::var_os("APPDATA")?)
+            .join("Microsoft/Windows/Themes/TranscodedWallpaper");
+        read_wallpaper_image(&cached)
     }
+}
+
+/// Best-effort local file only: never follow a network wallpaper path. COM must
+/// already be initialized by the caller, and both input and output are bounded.
+fn read_wallpaper_image(path: &std::path::Path) -> Option<IconImage> {
+    use std::{fs::File, io::Read};
+    if !path.is_absolute() || path.as_os_str().to_string_lossy().starts_with(r"\\") {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(32 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    decode(&bytes, 384, 40_000_000)
 }
 
 #[cfg(test)]

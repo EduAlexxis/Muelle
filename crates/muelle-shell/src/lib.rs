@@ -1,13 +1,16 @@
 pub mod accessories;
 pub mod app_badges;
 pub mod appbar;
+pub mod audio_meter;
 pub mod autostart;
 pub mod browser_profiles;
 pub mod control_lists;
 pub mod controls;
 pub mod dates;
+mod command_line;
 pub mod dock_link;
 pub mod end_task;
+pub mod file_manager;
 pub mod files;
 pub mod folder;
 pub mod icon_cache;

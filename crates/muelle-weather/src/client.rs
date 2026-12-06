@@ -9,10 +9,12 @@ pub enum Error {
     Coordinates,
     #[error("invalid weather response: {0}")]
     Payload(&'static str),
-    #[error("weather response exceeds 64 KiB")]
+    #[error("weather response exceeds provider size limit")]
     TooLarge,
     #[error("weather provider rate limited the request")]
     RateLimited { retry_after: Duration },
+    #[error("weather providers temporarily unavailable")]
+    Unavailable { retry_after: Duration },
     #[error("weather provider returned HTTP {0}")]
     Http(u16),
     #[error("weather network request failed: {0}")]
@@ -31,6 +33,7 @@ impl Error {
             Self::Payload(_) => "payload",
             Self::TooLarge => "body_limit",
             Self::RateLimited { .. } => "rate_limited",
+            Self::Unavailable { .. } => "providers_unavailable",
             Self::Http(_) => "http_status",
             Self::Network(e) if e.is_timeout() => "network_timeout",
             Self::Network(_) => "network",
@@ -41,16 +44,31 @@ impl Error {
 }
 
 /// Lazily construct only after opt-in. Never invoke fetch on a UI thread.
-/// A fixed HTTPS origin, no redirects, cookies, credentials or automatic retries.
-pub struct Client(reqwest::blocking::Client);
+/// Fixed HTTPS origins, no cookies, credentials or automatic retries.
+pub struct Client(pub(crate) reqwest::blocking::Client);
 
 impl Client {
     pub fn new() -> Result<Self, Error> {
         let client = reqwest::blocking::Client::builder()
             .https_only(true)
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(6))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                // MET requires redirect support; never leave the same HTTPS
+                // origin or follow unbounded chains supplied by a server.
+                if attempt.previous().len() < 3
+                    && attempt.url().scheme() == "https"
+                    && attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|from| from.host_str() == attempt.url().host_str())
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
             .retry(reqwest::retry::never())
             .user_agent(concat!(
                 "Muelle/",
@@ -128,7 +146,7 @@ impl Client {
     }
 }
 
-fn retry_delay(header: Option<&str>, now: i64) -> Duration {
+pub(crate) fn retry_delay(header: Option<&str>, now: i64) -> Duration {
     let seconds = header
         .and_then(|value| {
             value.parse::<u64>().ok().or_else(|| {

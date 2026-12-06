@@ -115,6 +115,26 @@ pub struct Forecast {
     pub days: Vec<Day>,
 }
 
+impl Forecast {
+    /// City calendar identity, including a DST transition during the forecast.
+    /// The provider's fixed offset is only a fallback for an unknown zone.
+    pub fn calendar_day(&self, timestamp: i64) -> i64 {
+        use chrono::Offset;
+        let offset = self
+            .timezone
+            .parse::<chrono_tz::Tz>()
+            .ok()
+            .and_then(|zone| {
+                chrono::DateTime::from_timestamp(timestamp, 0)
+                    .map(|time| time.with_timezone(&zone).offset().fix().local_minus_utc())
+            })
+            .unwrap_or(self.utc_offset_seconds);
+        timestamp
+            .saturating_add(i64::from(offset))
+            .div_euclid(86400)
+    }
+}
+
 #[derive(Deserialize)]
 struct Units {
     temperature_2m: String,

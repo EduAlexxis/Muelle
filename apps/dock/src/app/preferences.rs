@@ -162,6 +162,10 @@ impl App {
         let Ok(Some(saved)) = muelle_config::load(&muelle_config::default_path()) else {
             return Ok(());
         };
+        self.apply_saved_config(saved)
+    }
+
+    pub(super) fn apply_saved_config(&mut self, saved: Config) -> Result<()> {
         // Pinned and recent apps belong to the dock; the settings app only
         // changes the rest.
         let config = Config {
@@ -174,6 +178,26 @@ impl App {
         if config == self.config {
             return Ok(());
         }
+        if config.weather_temperature_unit != self.config.weather_temperature_unit {
+            let mut presentation = self.config.clone();
+            presentation.weather_temperature_unit = config.weather_temperature_unit;
+            if presentation == config {
+                // Repaint cached weather only. Keep requests, deadlines, open
+                // selections, other popups and the companion untouched.
+                self.config = config;
+                self.sync_weather();
+                return Ok(());
+            }
+        }
+        // Slider input affects the Dock alone. Reconfiguring and redrawing the
+        // menu bar costs tens of milliseconds and queues stale preview steps.
+        if dock_geometry_only(&self.config, &config) {
+            self.stop_mascot();
+            self.config = config;
+            return self.refresh_dock();
+        }
+        let appearance_changed = config.appearance != self.config.appearance
+            || config.menu_bar_appearance != self.config.menu_bar_appearance;
         self.stop_mascot();
         if config.language != self.config.language {
             strings::set_language(config.language);
@@ -190,16 +214,25 @@ impl App {
         let hiding_changed = config.auto_hide != self.config.auto_hide
             || config.smart_hide != self.config.smart_hide;
         let workspaces_changed = config.show_other_workspaces != self.config.show_other_workspaces;
-        let moved = config.dock_position != self.config.dock_position;
         // The search window shares the theme and the language.
         let search_changed = config.search != self.config.search
             || config.appearance != self.config.appearance
             || config.language != self.config.language;
+        let follow_changed = config.menu_bar_dim_inactive != self.config.menu_bar_dim_inactive;
+        let moved = config.dock_position != self.config.dock_position
+            || config.dock_monitor != self.config.dock_monitor;
         apply_explorer_pin(&mut self.roster, config.pin_explorer);
         self.slide.omega = config.dock_auto_hide_speed.omega();
+        // Turned always visible (or the mascot turned on with it): hello.
+        let greet = config.mascot
+            && config.mascot_always_visible
+            && !(self.config.mascot && self.config.mascot_always_visible);
         self.config = config;
         if search_changed {
             crate::search_worker::sync(self.config.search.enabled);
+        }
+        if greet {
+            self.greet_companion();
         }
         if moved {
             // A hidden dock comes out of its new edge on every display.
@@ -218,6 +251,15 @@ impl App {
         self.update_menu_bar_app()?;
         self.calm_windows();
         self.refresh()?;
+        if appearance_changed {
+            self.refresh_backdrops()?;
+        }
+        if follow_changed || self.config.menu_bar_dim_inactive {
+            // Turned on: dims the other displays' bars at once. Turned off:
+            // brightens them.
+            self.follow_focus();
+            self.update_fullscreen()?;
+        }
         if hiding_changed {
             // refresh has recomputed overlap for the new policy and geometry.
             self.hide_if_unused()?;
@@ -237,6 +279,14 @@ impl App {
     /// Windows offers no way to do the reverse (pin to the taskbar).
     pub(super) fn sync_taskbar_pins(&mut self) -> Result<()> {
         let pruned = self.prune_missing_apps();
+        self.apply_taskbar_pins(pruned)
+    }
+
+    /// `sync_taskbar_pins` for a caller that has just run
+    /// `prune_missing_apps` itself (startup), so each pinned app's existence
+    /// is checked once. `pruned` says whether that prune changed anything
+    /// still unsaved.
+    pub(super) fn apply_taskbar_pins(&mut self, pruned: bool) -> Result<()> {
         let Some(current) = taskbar_pins_if_readable() else {
             if pruned {
                 save_settings(&self.roster, &self.config);
@@ -323,6 +373,8 @@ impl App {
     pub(super) fn apply_menu_bar_setting(&mut self) {
         let widgets = MenuBarWidgets {
             island_style: self.config.menu_bar_island_style,
+            island_hover_expand: self.config.menu_bar_island_hover_expand,
+            music_visualizer: self.config.menu_bar_music_visualizer,
             notifications: self.config.menu_bar_notifications,
             system_monitor: self.config.menu_bar_system_monitor,
             circle: self.config.menu_bar_circle,
@@ -444,6 +496,18 @@ impl App {
     }
 }
 
+fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
+    *next
+        == Config {
+            icon_size: next.icon_size,
+            magnified_size: next.magnified_size,
+            magnification: next.magnification,
+            dock_density: next.dock_density,
+            dock_edge_gap: next.dock_edge_gap,
+            ..previous.clone()
+        }
+}
+
 #[cfg(test)]
 mod dock_preferences_tests {
     use super::super::visibility::rects_overlap;
@@ -454,6 +518,28 @@ mod dock_preferences_tests {
         spring::Spring,
     };
     use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn dock_slider_changes_skip_unrelated_menu_bar_work_but_combined_changes_do_not() {
+        let previous = Config::default();
+        let mut next = Config {
+            icon_size: 64,
+            magnified_size: 96,
+            dock_edge_gap: 24,
+            dock_density: DockDensity::Spacious,
+            magnification: false,
+            ..previous.clone()
+        };
+        assert!(dock_geometry_only(&previous, &next));
+        next.weather = !previous.weather;
+        assert!(!dock_geometry_only(&previous, &next));
+        next.weather = previous.weather;
+        next.menu_bar = !previous.menu_bar;
+        assert!(!dock_geometry_only(&previous, &next));
+        next.menu_bar = previous.menu_bar;
+        next.appearance = muelle_config::Appearance::Dark;
+        assert!(!dock_geometry_only(&previous, &next));
+    }
 
     #[test]
     fn dock_menu_toggles_the_selected_mode_without_creating_combined_policies() -> Result<()> {
@@ -627,7 +713,7 @@ mod dock_preferences_tests {
     }
 
     #[test]
-    fn auto_hide_presets_keep_the_original_speed_as_default() {
+    fn auto_hide_presets_are_ordered_and_new_docks_start_fast() {
         use muelle_config::DockAutoHideSpeed;
         let progress = |speed: DockAutoHideSpeed| {
             let mut spring = Spring::at(1.0, speed.omega());
@@ -639,6 +725,8 @@ mod dock_preferences_tests {
         };
         assert!(progress(DockAutoHideSpeed::Smooth) > progress(DockAutoHideSpeed::Normal));
         assert!(progress(DockAutoHideSpeed::Normal) > progress(DockAutoHideSpeed::Fast));
-        assert_eq!(DockAutoHideSpeed::default().omega(), 24.0);
+        // Normal keeps the original slide; new installs start with Fast.
+        assert_eq!(DockAutoHideSpeed::Normal.omega(), 24.0);
+        assert_eq!(DockAutoHideSpeed::default(), DockAutoHideSpeed::Fast);
     }
 }

@@ -40,9 +40,16 @@ async function fetchReleaseDates(): Promise<Map<string, string>> {
     const api = site.repository.replace("https://github.com/", "https://api.github.com/repos/");
     const response = await fetch(`${api}/releases?per_page=100`, { headers });
     if (!response.ok) return dates;
-    const releases = (await response.json()) as { tag_name: string; published_at: string | null }[];
+    const releases = (await response.json()) as {
+      tag_name: string;
+      published_at: string | null;
+      draft: boolean;
+      prerelease: boolean;
+    }[];
     for (const release of releases) {
-      if (release.published_at) dates.set(release.tag_name.replace(/^v/, ""), release.published_at);
+      if (release.published_at && !release.draft && !release.prerelease) {
+        dates.set(release.tag_name.replace(/^v/, ""), release.published_at);
+      }
     }
   } catch {
     // Offline or rate limited: the page renders versions without dates.
@@ -52,7 +59,7 @@ async function fetchReleaseDates(): Promise<Map<string, string>> {
 
 /** Published releases, newest first. Unreleased work stays off the page. */
 export async function getReleases(): Promise<Release[]> {
-  const source = readFileSync(CHANGELOG_PATH, "utf8");
+  const source = readFileSync(CHANGELOG_PATH, "utf8").replace(/\r\n?/g, "\n");
   const dates = await fetchReleaseDates();
   const sections = source.split(/^## \[/m).slice(1);
 
@@ -67,5 +74,9 @@ export async function getReleases(): Promise<Release[]> {
         changes: parseBullets(english),
       };
     })
-    .filter((release) => release.version !== "Unreleased" && release.changes.length > 0);
+    .filter((release) =>
+      release.version !== "Unreleased" && release.changes.length > 0 &&
+      // Preparing a version in Git does not make it a published release.
+      (release.version !== site.version || dates.has(release.version))
+    );
 }

@@ -51,9 +51,11 @@
 //! off for the window (see `App::calm_windows`): it starts before the dock
 //! hears about the minimize and cannot be cancelled afterwards.
 
+mod sharp;
+
 use std::{
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, TryRecvError, channel},
     },
@@ -77,21 +79,20 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Dwm::{
             DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
-            DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmRegisterThumbnail,
-            DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+            DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
+            DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
         },
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, RegisterClassW,
-            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-            SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WNDCLASSW,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{HSTRING, Interface, h, w},
 };
-use windows_numerics::{Matrix3x2, Matrix4x4, Vector2};
+use windows_numerics::{Matrix3x2, Matrix4x4, Vector2, Vector3};
 
 use crate::gfx::Gfx;
 
@@ -112,8 +113,12 @@ const HANDOVER_FRAMES: u32 = 2;
 /// The dock's own thumbnail fades in over the last part of the animation.
 const LANDING_START: f32 = 0.8;
 /// How long the last frame of a restore stays up, so the real window has
-/// certainly appeared underneath it.
-const SETTLE: Duration = Duration::from_millis(120);
+/// certainly appeared underneath it. Painted, too: a maximized File Explorer
+/// shows blank from about 50 ms after its restore until about 150 ms, and
+/// with 120 ms here that blank frame showed between the genie and the window
+/// (issue #120). That frame is the window's full-resolution copy (see
+/// `sharp`), not the reduced one the strips fly (issue #138).
+const SETTLE: Duration = Duration::from_millis(250);
 /// Abandon a stalled screen copy instead of keeping its overlay and frame loop alive.
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(750);
 const FLIGHT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -169,6 +174,9 @@ pub struct Snapshot {
     /// Where the window was, in screen coordinates.
     window: RECT,
     edge: DockEdge,
+    /// The same at full resolution, compressed, for the restore's last
+    /// frame (see `sharp`). `None` if it was not ready in time.
+    sharp: Option<Arc<[u8]>>,
 }
 
 impl Snapshot {
@@ -298,7 +306,7 @@ struct Piece {
 }
 
 struct Captured {
-    image: IconImage,
+    image: Arc<IconImage>,
     restore: IconImage,
 }
 
@@ -350,6 +358,12 @@ pub struct Flight {
     restore_pending: bool,
     /// Reduced restore pixels prepared on the capture worker.
     captured: Option<(IconImage, RECT)>,
+    /// A minimize's full-resolution copy, compressed on the capture worker
+    /// after the reduced one (see `sharp`).
+    packing: Option<Receiver<Option<Arc<[u8]>>>>,
+    /// A restore's full-resolution copy, unpacked on a worker while it flies,
+    /// for its last frame.
+    unpacking: Option<Receiver<Option<IconImage>>>,
 }
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -368,6 +382,28 @@ fn intersect(a: RECT, b: RECT) -> RECT {
 
 fn is_empty(rect: RECT) -> bool {
     rect.right <= rect.left || rect.bottom <= rect.top
+}
+
+/// The part of `whole` (a window's rectangle, invisible resize borders
+/// included) that its DWM thumbnail shows: `source`, its size. The thumbnail
+/// leaves the invisible borders out, so drawn over `whole` it came out up to
+/// 2 % larger and a border's width off, and jumped into place (issue #120).
+/// The borders are on the sides and the bottom, and of equal width; a
+/// maximized window can also have one at the top, off the work area.
+fn thumbnail_rect(whole: RECT, source: (i32, i32)) -> RECT {
+    let (width, height) = (whole.right - whole.left, whole.bottom - whole.top);
+    let (shown_width, shown_height) = source;
+    if shown_width <= 0 || shown_height <= 0 || shown_width > width || shown_height > height {
+        return whole;
+    }
+    let side = (width - shown_width) / 2;
+    let top = (height - shown_height - side).max(0);
+    RECT {
+        left: whole.left + side,
+        top: whole.top + top,
+        right: whole.left + side + shown_width,
+        bottom: whole.top + top + shown_height,
+    }
 }
 
 /// Averages each 2×2 block of pixels into one.
@@ -627,22 +663,31 @@ fn local(rect: RECT, screen: RECT) -> Edges {
 
 impl Flight {
     /// Puts up the stand-in of a window that is being minimized, where it was
-    /// (`from`, a screen rectangle; `screen` is the monitor the overlay
-    /// covers). The flight takes off once [`Flight::aim`] gives it its slot.
+    /// (`from`, a screen rectangle; `placement.screen` is the monitor the
+    /// overlay covers). The flight takes off once [`Flight::aim`] gives it its slot.
     ///
-    /// `from` is the whole window, invisible borders included, where its live
-    /// thumbnail goes; `frame` is the part that showed on screen, which the
-    /// genie copies and flies (the work area for a maximized window, so no
-    /// strip of the menu bar or desktop around it comes along).
+    /// `from` is the whole window, invisible borders included; its live
+    /// thumbnail goes where the window showed in it (see `thumbnail_rect`).
+    /// `placement.behind` is the Dock: the stand-in goes up right under it, never over
+    /// it, so the window does not jump in front of the Dock for the frames
+    /// until the Dock is raised again.
+    ///
+    /// `frame` bounds what the genie copies and flies (the work area for a
+    /// maximized window, so no strip of the menu bar or desktop around it
+    /// comes along).
     pub fn start(
         gfx: &Gfx,
         hwnd: isize,
         from: RECT,
         frame: RECT,
-        screen: RECT,
+        placement: Placement,
         seconds: f32,
-        edge: DockEdge,
     ) -> Option<Self> {
+        let Placement {
+            screen,
+            edge,
+            behind,
+        } = placement;
         let turn = Turn::new(edge, screen);
         // A timed-out GDI call cannot be cancelled safely. Keep at most one
         // outstanding copy, including a worker whose overlay was abandoned.
@@ -679,17 +724,19 @@ impl Flight {
                 let _ = DestroyWindow(overlay);
                 return None;
             };
-            // The stand-in: the whole window, exactly where it was.
+            // The stand-in: the window exactly where it showed.
+            let shown = DwmQueryThumbnailSourceSize(thumbnail)
+                .map_or(from, |size| thumbnail_rect(from, (size.cx, size.cy)));
             let properties = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION
                     | DWM_TNP_VISIBLE
                     | DWM_TNP_OPACITY
                     | DWM_TNP_SOURCECLIENTAREAONLY,
                 rcDestination: RECT {
-                    left: from.left - screen.left,
-                    top: from.top - screen.top,
-                    right: from.right - screen.left,
-                    bottom: from.bottom - screen.top,
+                    left: shown.left - screen.left,
+                    top: shown.top - screen.top,
+                    right: shown.right - screen.left,
+                    bottom: shown.bottom - screen.top,
                 },
                 opacity: 255,
                 fVisible: true.into(),
@@ -697,7 +744,7 @@ impl Flight {
                 ..Default::default()
             };
             let _ = DwmUpdateThumbnailProperties(thumbnail, &properties);
-            let _ = ShowWindow(overlay, SW_SHOWNOACTIVATE);
+            let _ = show_overlay(overlay, behind);
             let _ = SetWindowPos(
                 stand,
                 Some(overlay),
@@ -707,24 +754,27 @@ impl Flight {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            thumbnail
+            (thumbnail, shown)
         };
+        let (thumbnail, shown) = thumbnail;
+        // The genie copies the window, not the desktop around its borders.
+        let visible = intersect(visible, shown);
         // Copying the screen takes 30-80 ms however small the rectangle, so it
         // runs on a worker from the first moment instead of holding the dock.
         // GDI reads what DWM composes next, and that includes the stand-in.
         let (sender, shot) = channel();
+        let (packed, packing) = channel();
         let capture = thread::Builder::new()
             .name("muelle-capture".into())
             .spawn(move || {
-                let _permit = capture_permit;
-                let shot = screen::capture(visible).map(|image| {
-                    let image = turn.image(image);
-                    Captured {
-                        restore: halved(&image),
-                        image,
-                    }
-                });
-                let _ = sender.send(shot);
+                let image = screen::capture(visible).map(|image| Arc::new(turn.image(image)));
+                drop(capture_permit);
+                let _ = sender.send(image.as_ref().map(|image| Captured {
+                    restore: halved(image),
+                    image: Arc::clone(image),
+                }));
+                // After the flight has its copy, so it does not wait for this.
+                let _ = packed.send(image.and_then(|image| sharp::pack(&image)));
             });
         if capture.is_err() {
             // SAFETY: These resources were created for this failed flight.
@@ -763,6 +813,8 @@ impl Flight {
             restoring: false,
             restore_pending: false,
             captured: None,
+            packing: Some(packing),
+            unpacking: None,
         })
     }
 
@@ -832,6 +884,8 @@ impl Flight {
             restoring: true,
             restore_pending: true,
             captured: None,
+            packing: None,
+            unpacking: snapshot.sharp.clone().and_then(sharp::unpack_later),
         };
         show_overlay(flight.overlay, behind).ok()?;
         Some(flight)
@@ -904,9 +958,15 @@ impl Flight {
                 self.phase = Phase::Settling {
                     until: now + SETTLE,
                 };
+                self.show_sharp(gfx);
                 true
             }
-            Phase::Settling { until } => now < *until,
+            Phase::Settling { until } => {
+                let settling = now < *until;
+                // A copy still being unpacked replaces the reduced one late.
+                self.show_sharp(gfx);
+                settling
+            }
         }
     }
 
@@ -962,10 +1022,15 @@ impl Flight {
     /// with the genie later.
     pub fn take_snapshot_for_restore(&mut self) -> Option<Snapshot> {
         let edge = self.turn.edge;
+        let sharp = self
+            .packing
+            .take()
+            .and_then(|packing| packing.try_recv().ok().flatten());
         self.captured.take().map(|(image, window)| Snapshot {
             image,
             window,
             edge,
+            sharp,
         })
     }
 
@@ -982,6 +1047,45 @@ impl Flight {
             elapsed
         };
         (((t - LANDING_START) / (1.0 - LANDING_START)).clamp(0.0, 1.0) * 255.0) as u8
+    }
+
+    /// Puts the full-resolution copy over the strips once it is unpacked, at
+    /// the window's full size: the restore's last frame, which stays up
+    /// while the real window repaints, must not look blurry (issue #138).
+    fn show_sharp(&mut self, gfx: &Gfx) {
+        let Some(unpacking) = &self.unpacking else {
+            return;
+        };
+        let image = match unpacking.try_recv() {
+            Ok(Some(image)) => image,
+            Err(TryRecvError::Empty) => return,
+            Ok(None) | Err(TryRecvError::Disconnected) => {
+                self.unpacking = None;
+                return;
+            }
+        };
+        self.unpacking = None;
+        let window = self.genie.window;
+        let shown = (|| -> Result<()> {
+            let surface = gfx.image_surface(&image)?;
+            let brush = gfx.compositor.CreateSurfaceBrushWithSurface(&surface)?;
+            brush.SetStretch(CompositionStretch::Fill)?;
+            let visual = gfx.compositor.CreateSpriteVisual()?;
+            visual.SetOffset(Vector3 {
+                X: window.left,
+                Y: window.top,
+                Z: 0.0,
+            })?;
+            visual.SetSize(Vector2 {
+                X: window.right - window.left,
+                Y: window.bottom - window.top,
+            })?;
+            visual.SetBrush(&brush)?;
+            self.root.Children()?.InsertAtTop(&visual)?;
+            Ok(())
+        })();
+        // Without it the reduced copy stays, as before.
+        let _ = shown;
     }
 
     /// Cuts the copy of the window (`image`) into strips, ties them to the
@@ -1041,6 +1145,42 @@ mod tests {
             top,
             right,
             bottom,
+        }
+    }
+
+    /// Measured at 125 %: the thumbnail leaves the invisible borders out.
+    #[test]
+    fn the_stand_in_covers_exactly_what_showed_of_the_window() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let cases = [
+            // A window in its normal size: borders at the sides and bottom.
+            (
+                rect(200, 150, 1118, 757),
+                (902, 599),
+                rect(208, 150, 1110, 749),
+            ),
+            // Maximized: one more border at the top, under the menu bar.
+            (
+                rect(-9, 26, 1929, 1089),
+                (1920, 1045),
+                rect(0, 35, 1920, 1080),
+            ),
+            // Maximized File Explorer draws up to its top edge.
+            (
+                rect(-9, 26, 1929, 1089),
+                (1920, 1054),
+                rect(0, 26, 1920, 1080),
+            ),
+            // A thumbnail size that does not fit leaves the rectangle as it is.
+            (rect(0, 0, 100, 100), (120, 90), rect(0, 0, 100, 100)),
+        ];
+        for (whole, source, shown) in cases {
+            assert_eq!(thumbnail_rect(whole, source), shown);
         }
     }
 
@@ -1275,9 +1415,12 @@ mod native_tests {
             source.0.0 as isize,
             from,
             from,
-            screen,
+            Placement {
+                screen,
+                edge: DockEdge::Bottom,
+                behind: None,
+            },
             0.5,
-            DockEdge::Bottom,
         )
         .ok_or_else(|| anyhow::anyhow!("could not create the native animation"))?;
         let overlay = flight.overlay;

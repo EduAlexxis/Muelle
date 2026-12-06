@@ -1,20 +1,51 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
-export type Language = "auto" | "es" | "en" | "fr" | "zh" | "hi" | "ar" | "bn" | "pt";
+export type Language =
+  | "auto"
+  | "es"
+  | "en"
+  | "fr"
+  | "zh"
+  | "hi"
+  | "ar"
+  | "bn"
+  | "pt"
+  | "ru";
 export type IslandStyle = "notch" | "bubble";
 export type GenieSpeed = "normal" | "fast" | "faster";
-export type MascotCharacter = "crab" | "cat" | "fox" | "capybara" | "mochi" | "girl";
+export type MascotCharacter =
+  | "crab"
+  | "cat"
+  | "fox"
+  | "capybara"
+  | "mochi"
+  | "girl"
+  | "santa";
 export type DockPosition = "left" | "bottom" | "right";
+export type DockApps = "all" | "display";
 export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
 export type DockHidingMode = "visible" | "automatic" | "intelligent";
 /** `auto` follows Windows' light or dark mode. */
-export type Appearance = "auto" | "light" | "dark" | "frosted" | "clear" | "liquidGlass";
-export interface WeatherLocation { latitudeE2: number; longitudeE2: number; updatedAt: number }
-export interface LocatedWeather extends WeatherLocation { city?: WeatherCity | null }
+export type Appearance =
+  | "auto"
+  | "light"
+  | "dark"
+  | "frosted"
+  | "clear"
+  | "liquidGlass";
+export interface WeatherLocation {
+  latitudeE2: number;
+  longitudeE2: number;
+  updatedAt: number;
+}
+export interface LocatedWeather extends WeatherLocation {
+  city?: WeatherCity | null;
+}
 export type WeatherLocationMode = "auto" | "city";
-export interface WeatherCity { label: string; latitudeE2: number; longitudeE2: number }
+export type WeatherTemperatureUnit = "celsius" | "fahrenheit";
+export interface WeatherCity { label: string; latitudeE2: number; longitudeE2: number; timezone?: string | null }
 
 export type SearchMonitor = "mouse" | "active" | "primary";
 export type SearchEngine = "google" | "bing" | "duckduckgo" | "brave" | "ecosia" | "startpage" | "custom";
@@ -91,6 +122,11 @@ export interface Config {
   magnification: boolean;
   magnifiedSize: number;
   dockPosition: DockPosition;
+  dockMonitor: string | null;
+  /** Show simultaneous Docks on every connected display at the same time. */
+  dockAllDisplays?: boolean;
+  dockApps?: DockApps;
+  dockEdgeGap: number;
   dockDensity: DockDensity;
   dockAutoHideSpeed: DockAutoHideSpeed;
   showStart: boolean;
@@ -107,13 +143,18 @@ export interface Config {
   menuBarSmartHide?: boolean;
   aiUsage: boolean;
   menuBarMusic: boolean;
+  /** Recent default-output levels beside the track title; opt-in, without PCM capture. */
+  menuBarMusicVisualizer?: boolean;
   menuBarIslandStyle: IslandStyle;
+  /** Expand the music or AI usage island automatically on pointer hover. */
+  menuBarIslandHoverExpand?: boolean;
   /** A bell at the right end of the menu bar that opens the notification center. */
   menuBarNotifications: boolean;
   /** What the clock opens (an app, shortcut or URI); null for the notification center. */
   menuBarClockTarget: string | null;
   accessoryBattery: boolean;
   weather?: boolean;
+  weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;
   weatherAutoCity?: WeatherCity | null;
   weatherLocationMode?: WeatherLocationMode;
@@ -121,8 +162,12 @@ export interface Config {
   menuBarSystemMonitor?: boolean;
   /** The menu bar on every display, not only the primary one. */
   menuBarAllDisplays?: boolean;
+  /** As on macOS, the bar of a display not in use dims. */
+  menuBarDimInactive?: boolean;
   showIndicators: boolean;
   showRecents: boolean;
+  /** A divider between pinned apps and running apps that are not pinned. */
+  separatePinned?: boolean;
   bounceOnOpen: boolean;
   mascot: boolean;
   mascotCharacter?: MascotCharacter;
@@ -151,25 +196,47 @@ export interface Config {
   calendarWeekStart?: WeekStart;
 }
 
-export const ICON_SIZE = { min: 32, max: 96 } as const;
+export const ICON_SIZE = { min: 24, max: 96 } as const;
+export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const MAX_MAGNIFIED_SIZE = 160;
 
 export const loadConfig = () => invoke<Config>("get_config");
+/** A `.catch` handler for failures the window recovers from on its own:
+ * nothing is shown, but the error is written to muelle.log. */
+export const logError = (context: string) => (error: unknown) => {
+  void invoke<void>("log_frontend_error", { context, message: String(error) }).catch(() => { });
+};
+export const takeSettingsTarget = () =>
+  invoke<"weather" | null>("settings_target");
 export const defaultConfig = () => invoke<Config>("default_config");
-export const saveConfig = (patch: Partial<Config>, previewMascot = false) => invoke<Config>("set_config", { patch, previewMascot });
+export const saveConfig = (patch: Partial<Config>, previewMascot = false) =>
+  invoke<Config>("set_config", { patch, previewMascot });
 export const getAutostart = () => invoke<boolean>("get_autostart");
 /** Current Windows values for display only; never merge these into Config. */
 export interface WindowsPreferences {
   animations: boolean;
+  displays: {
+    id: string;
+    name: string;
+    width: number;
+    height: number;
+    primary: boolean;
+  }[];
 }
 
 let windowsPreferencesRequest: Promise<WindowsPreferences> | undefined;
 /** Coalesce overlapping focus/StrictMode reads, but reread after returning from Windows Settings. */
 export const loadWindowsPreferences = () =>
-  windowsPreferencesRequest ??= invoke<WindowsPreferences>("windows_preferences")
-    .finally(() => { windowsPreferencesRequest = undefined; });
-export const openAnimationSettings = () => invoke<void>("open_animation_settings");
-export const setAutostart = (enabled: boolean) => invoke<void>("set_autostart", { enabled });
+  windowsPreferencesRequest ??= invoke<WindowsPreferences>(
+    "windows_preferences",
+  )
+    .finally(() => {
+      windowsPreferencesRequest = undefined;
+    });
+export const openAnimationSettings = () =>
+  invoke<void>("open_animation_settings");
+export const setAutostart = (enabled: boolean) =>
+  invoke<void>("set_autostart", { enabled });
 /** The folder the user picks, or null if they cancel. */
 export const pickFolder = (current: string | null) =>
   invoke<string | null>("pick_folder", { current });
@@ -188,34 +255,60 @@ export interface UpdateInfo {
 
 /** Resolves to the newer version available, or null when up to date. */
 export const checkUpdate = () => invoke<UpdateInfo | null>("check_update");
-export const openReleaseNotes = (url: string) => invoke<void>("open_release_notes", { url });
+export const openReleaseNotes = (url: string) =>
+  invoke<void>("open_release_notes", { url });
 /** Fixed project URL, opened only when the user asks. */
 export const openRepository = () => invoke<void>("open_repository");
-export const locateWeather = (language: string) => invoke<LocatedWeather>("locate_weather", { language });
+export const locateWeather = (language: string) =>
+  invoke<LocatedWeather>("locate_weather", { language });
 export const searchWeatherCities = (query: string, language: string) =>
   invoke<WeatherCity[]>("search_weather_cities", { query, language });
-export const cancelWeatherLocation = () => invoke<void>("cancel_weather_location");
-export const openWeatherLocationSettings = () => invoke<void>("open_weather_location_settings");
-export const openWeatherAttribution = () => invoke<void>("open_weather_attribution");
+export const cancelWeatherLocation = () =>
+  invoke<void>("cancel_weather_location");
+export const openWeatherLocationSettings = () =>
+  invoke<void>("open_weather_location_settings");
+export const openWeatherAttribution = () =>
+  invoke<void>("open_weather_attribution");
 let wallpaperRequest: Promise<string | null> | undefined;
-/** One bounded native read per Settings process, including React StrictMode. */
-export const loadWallpaperPreview = () =>
-  wallpaperRequest ??= invoke<string | null>("wallpaper_preview").catch(() => null);
+/** Share overlapping reads, but let a later focus retry a missing/changed image. */
+export const loadWallpaperPreview = () => {
+  if (!wallpaperRequest) {
+    const request = invoke<string | null>("wallpaper_preview").catch(() => null)
+      .finally(() => {
+        if (wallpaperRequest === request) wallpaperRequest = undefined;
+      });
+    wallpaperRequest = request;
+  }
+  return wallpaperRequest;
+};
 let wallpaperSelectionRequest: Promise<number | null> | undefined;
 /** Share overlapping reads from StrictMode or quick section navigation. */
 export const loadWallpaperSelection = () => {
   if (wallpaperSelectionRequest) return wallpaperSelectionRequest;
   const request = invoke<number | null>("wallpaper_selection").finally(() => {
-    if (wallpaperSelectionRequest === request) wallpaperSelectionRequest = undefined;
+    if (wallpaperSelectionRequest === request) {
+      wallpaperSelectionRequest = undefined;
+    }
   });
   wallpaperSelectionRequest = request;
   return request;
 };
-export const applyWallpaper = async (id: number, preview: string) => {
+export const applyWallpaper = async (id: number) => {
   await invoke<void>("apply_wallpaper", { id });
-  // Original images stay in native storage; Settings uses only the small preview.
-  wallpaperRequest = Promise.resolve(preview);
+  wallpaperRequest = undefined;
   wallpaperSelectionRequest = undefined;
+};
+
+export interface WallpaperSlideshow { enabled: boolean; intervalMinutes: number }
+export interface WallpaperProgress { completed: number; total: number }
+export const loadWallpaperSlideshow = () => invoke<WallpaperSlideshow>("wallpaper_slideshow");
+export const setWallpaperSlideshow = async (enabled: boolean, intervalMinutes: number, onProgress?: (progress: WallpaperProgress) => void) => {
+  const progress = new Channel<WallpaperProgress>();
+  if (onProgress) progress.onmessage = onProgress;
+  const state = await invoke<WallpaperSlideshow>("set_wallpaper_slideshow", { enabled, intervalMinutes, progress });
+  wallpaperRequest = undefined;
+  wallpaperSelectionRequest = undefined;
+  return state;
 };
 export const installUpdate = () => invoke<void>("install_update");
 

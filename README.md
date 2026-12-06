@@ -24,10 +24,13 @@
 - Glass-style dock with smooth, cursor-based icon magnification.
 - Choose the dock's screen edge in Settings → Dock → *Position on screen*:
   left, bottom, or right. Bottom is the default.
+- In Settings → Dock → *Apps shown*, show all displays' running apps or only
+  this display's. Pinned apps stay available on every Dock.
 - Launch, pin, reorder, and manage apps, including recent apps and open windows.
 - Group pinned apps into a single dock icon: drop one app onto another, click
   the group to fan its apps out, and drag one out of the fan to take it back.
 - Hover over an app with multiple windows to show live, titled previews;
+  hover a preview to inspect the window at full size without activating it;
   click a preview to switch to that window. Scroll over the previews for more
   windows, or press Escape to dismiss it.
 - Minimized windows fold into their app's icon with the Genie effect; turn on
@@ -42,7 +45,8 @@
 - Dock and menu bar visibility: always visible, automatic, or intelligent
   (hidden only while the active window reaches under them).
 - Appearance: follow Windows, or pick Light, Dark, Frosted glass, Clear or
-  Aurora; plus an offline wallpaper gallery.
+  Liquid Glass; plus a wallpaper gallery with optional automatic changes.
+  Previews are bundled; originals download once and Windows handles rotation offline.
 - An optional system monitor in the menu bar: CPU, memory and network speed.
 - A search window, opened with Alt+Space or the menu bar's Search button:
   apps, Windows settings, files by name and by content (through the Windows
@@ -51,9 +55,12 @@
   it off, in Settings → Search. Definitions are English only and need the
   [WordNet 3.1](https://wordnet.princeton.edu/) dictionary: from a copy of
   this repository, run `scripts\Get-Dictionary.ps1` once.
+- Optional music bars follow recent levels of the default audio output; no
+  audio capture, and no sampling while paused, hidden or muted.
 - A pixel-art mascot for moments worth it: AI plans, the battery, the network,
-  the recycle bin and a daily hello. Pick Claude's crab, a cat, a fox, a
-  capybara, a mochi or a girl; an optional break reminder is off by default.
+  the recycle bin and a daily hello. Santa is the default; Claude's crab, a cat,
+  a fox, a capybara, a mochi and a girl remain available. Saved choices are kept;
+  an optional break reminder is off by default.
 - Optional battery levels for compatible connected mice and headsets. Enable
   Settings → Menu bar → *Show accessory battery*; it is off by default.
 - A top menu bar with the app in front, clock, network, volume and battery, the
@@ -91,13 +98,18 @@
   the arrow's movement, the tray menu, the Wi-Fi menu and the control center
   (their buttons then open Windows' own), and chooses the control center's
   tiles.
+  Promoted tray icons use Windows' cached images and may not reflect live
+  animations or speaking/mute states; the hidden-icons flyout remains native.
 - A curved island in the menu bar for usage limits from Claude Code, Codex,
   OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI, and Antigravity. Z.ai shows
   its 5-hour and weekly limits; Gemini Pro and Flash quotas appear separately
   when available.
+  Claude uses its Code sign-in, with a local Desktop fallback when account and
+  organization can be verified and its saved quota is at most 20 minutes old.
+  A web-only sign-in is not read.
 - Separate Settings app with live changes and a configurable Genie animation.
-  Eight languages: English, Spanish, French, Simplified Chinese, Hindi, Arabic,
-  Bengali and Portuguese. Pick a language or follow Windows automatically.
+  Nine languages: English, Spanish, French, Simplified Chinese, Hindi, Arabic,
+  Bengali, Portuguese and Russian. Pick a language or follow Windows automatically.
 
 The Genie effect is **on by default** and can be turned off in Settings → Windows.
 While enabled, Muelle temporarily disables Windows window transitions for
@@ -160,6 +172,8 @@ the running dock.
 
 ## Build and test
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution requirements and PR evidence.
+
 From the repository root:
 
 ```powershell
@@ -202,7 +216,11 @@ project. Its network features are optional:
   every five minutes while visible, or when you press Refresh. For Gemini CLI
   and Antigravity, Gemini Pro and Flash quotas are shown separately when
   available; Antigravity is queried through its local service. Credentials stay
-  in memory and are never stored by Muelle. For Z.ai Coding Plan, Muelle reads
+  in memory and are never stored by Muelle.
+  Claude Desktop's optional fallback reads only local account metadata and
+  saved quota observations; it never decrypts Desktop credentials or adds HTTP
+  requests. Missing, ambiguous or expired observations are not displayed.
+  For Z.ai Coding Plan, Muelle reads
   the key from OpenCode's local `auth.json` or `ZAI_API_KEY` /
   `ZHIPU_API_KEY`, then sends it to Z.ai's quota service. Turn usage queries
   off in Settings → Menu bar → *Show AI provider usage*.

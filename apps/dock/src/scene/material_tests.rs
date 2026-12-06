@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn popup_panels_keep_one_translucent_tint_in_each_palette() {
+    for light in [false, true] {
+        let standard = Theme::for_popup_look(Look {
+            material: Material::Standard,
+            light,
+            glass: true,
+        });
+        // Settings uses rgba(246,246,248,.55) / rgba(40,40,44,.5).
+        let sidebar = if light {
+            rgba(246, 246, 248, 140)
+        } else {
+            rgba(40, 40, 44, 128)
+        };
+        assert_eq!(standard.panel_tint, sidebar);
+        for material in Material::ALL {
+            let look = Look {
+                material,
+                light,
+                glass: true,
+            };
+            let owner = Theme::new(look);
+            let popup = Theme::for_popup_look(look);
+            assert_eq!(popup.panel_tint, owner.panel_tint);
+            assert_eq!(popup.tint, owner.panel_tint);
+            // The foreground coating leaves the native blur visible.
+            assert!((112..=160).contains(&popup.panel_tint.A));
+        }
+    }
+}
+
+#[test]
 fn bar_popups_preserve_explicit_materials_and_readable_solid_fallbacks() {
     for material in Material::ALL {
         for light in [false, true] {
@@ -11,11 +42,7 @@ fn bar_popups_preserve_explicit_materials_and_readable_solid_fallbacks() {
                     glass,
                 };
                 let popup = Theme::for_popup_look(look);
-                let expected = if material == Material::Standard {
-                    Theme::for_popup(light, glass)
-                } else {
-                    Theme::new(look)
-                };
+                let expected = Theme::new(look);
                 assert_eq!(popup.light, light);
                 assert_eq!(popup.glass, glass);
                 assert_eq!(popup.panel_tint, expected.panel_tint);
@@ -177,7 +204,18 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
         })?
     };
     let gfx = Gfx::new()?;
-    for material in [Material::Frosted, Material::Clear, Material::LiquidGlass] {
+    fn panel_brushes(root: &ContainerVisual, brushes: &mut Vec<CompositionBrush>) -> Result<()> {
+        if let Ok(sprite) = root.cast::<SpriteVisual>() {
+            brushes.push(sprite.Brush()?);
+        }
+        for child in root.Children()? {
+            if let Ok(container) = child.cast::<ContainerVisual>() {
+                panel_brushes(&container, brushes)?;
+            }
+        }
+        Ok(())
+    }
+    for material in Material::ALL {
         for light in [false, true] {
             for glass in [false, true] {
                 let look = Look {
@@ -220,6 +258,26 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                     // catches unsupported compositor calls without touching the desktop.
                     let panel = theme.panel(&gfx, v2(320.0, 160.0), 20.0, 1.0)?;
                     assert_eq!(panel.Children()?.Count()?, 2);
+                    let mut brushes = Vec::new();
+                    panel_brushes(&panel, &mut brushes)?;
+                    assert_eq!(
+                        brushes
+                            .iter()
+                            .filter(|b| b.cast::<CompositionBackdropBrush>().is_ok())
+                            .count(),
+                        usize::from(glass),
+                        "real panels must use the native backdrop directly"
+                    );
+                    let tints: Vec<_> = brushes
+                        .iter()
+                        .filter_map(|b| b.cast::<CompositionColorBrush>().ok())
+                        .collect();
+                    assert_eq!(tints.len(), 1, "do not compound translucent tints");
+                    assert_eq!(tints[0].Color()?, theme.panel_tint);
+                    assert_eq!(
+                        brushes.len(),
+                        usize::from(glass) + 1 + 2 * usize::from(lens)
+                    );
                 }
             }
         }
@@ -242,7 +300,7 @@ fn liquid_glass_has_a_quieter_centre_and_readable_panels_in_both_palettes() {
         });
         assert!(liquid.tint.A < frosted.tint.A);
         assert!(liquid.rim[0] > frosted.rim[0]);
-        assert!(liquid.panel_tint.A >= 200);
+        assert!(liquid.panel_tint.A < frosted.panel_tint.A);
         assert!(liquid.lens && Theme::for_bar(look).lens);
         assert!(!frosted.lens);
     }

@@ -7,6 +7,7 @@ import {
   type Config,
   type DockPosition,
   type DockDensity,
+  type DockApps,
   type DockAutoHideSpeed,
   type DockHidingMode,
   type GenieSpeed,
@@ -16,6 +17,7 @@ import {
   type UpdateInfo,
   type WindowsPreferences,
   ICON_SIZE,
+  DOCK_EDGE_GAP,
   MAX_MAGNIFIED_SIZE,
   CONTROL_TILES,
   type ControlTiles,
@@ -33,6 +35,8 @@ import {
   installUpdate,
   loadConfig,
   loadWallpaperPreview,
+  logError,
+  takeSettingsTarget,
   openReleaseNotes,
   openRepository,
   pickClockTarget,
@@ -40,8 +44,12 @@ import {
   saveConfig,
   setAutostart,
 } from "./config";
-import { Card, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
-import { DockDensityPreview, DockPreview, IslandPreview, MascotPreview, MenuIconPreview, SettingIcon, SpeedPreview, ThemePreview } from "./visuals";
+import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
+import {
+  AccessoriesTilePreview, DisplaysTilePreview, DockDensityPreview, DockItemPreview, DockPreview, HidingPreview,
+  IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, NotificationsTilePreview, SettingIcon,
+  SpeedPreview, ThemePreview, UsageTilePreview,
+} from "./visuals";
 import { type SectionId, SectionIcon } from "./icons";
 import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
@@ -72,8 +80,8 @@ interface ProgressEvent {
   total: number | null;
 }
 
-/** Dragging a slider saves at most this often; the dock redraws on each save. */
-const SAVE_DELAY_MS = 60;
+/** Coalesce input without postponing the preview until a slider stops moving. */
+const SAVE_INTERVAL_MS = 32;
 /** How long the reset button stays armed after the first click. */
 const RESET_CONFIRM_MS = 4000;
 
@@ -84,17 +92,14 @@ export function App() {
   // Keep the animation notice from flashing while the initial system read is pending.
   const animations = windowsPreferences?.animations ?? true;
   const [section, setSection] = useState<SectionId>("dock");
-  const [failed, setFailed] = useState(false);
+  const [weatherTarget, setWeatherTarget] = useState(0);
+  const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "checking" });
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [projectError, setProjectError] = useState(false);
   const [wallpaper, setWallpaper] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    loadWallpaperPreview().then((image) => { if (alive) setWallpaper((current) => current ?? image); });
-    return () => { alive = false; };
-  }, []);
+  const wallpaperRevision = useRef(0);
   /** "Later" hides the banner until Settings is opened again. */
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const pending = useRef<Partial<Config> | null>(null);
@@ -105,6 +110,7 @@ export function App() {
 
   const flushSettings = useCallback(() => {
     window.clearTimeout(timer.current);
+    timer.current = undefined;
     if (pending.current) {
       writes.current = writes.current.then(async () => {
         // Take the patch when its turn starts. A failed earlier write can then
@@ -116,13 +122,13 @@ export function App() {
         pendingMascotPreview.current = false;
         try {
           await saveConfig(latest, previewMascot);
-          setFailed(false);
+          setFailed(null);
           return true;
-        } catch {
+        } catch (error) {
           const newerMascotChoice = pending.current && "mascotCharacter" in pending.current;
           pending.current = Object.assign({}, latest, pending.current);
           if (!newerMascotChoice) pendingMascotPreview.current ||= previewMascot;
-          setFailed(true);
+          setFailed(String(error));
           return false;
         }
       });
@@ -136,7 +142,7 @@ export function App() {
     const readWindowsPreferences = () => {
       loadWindowsPreferences()
         .then((values) => { if (alive) setWindowsPreferences(values); })
-        .catch(() => { });
+        .catch(logError("Windows preferences"));
     };
     const refreshOnFocus = async () => {
       const read = ++focusRead;
@@ -150,8 +156,15 @@ export function App() {
         setConfig(loaded);
       }
     };
-    const onFocus = () => { void refreshOnFocus().catch(() => { }); };
+    const refreshWallpaper = () => {
+      const read = ++wallpaperRevision.current;
+      loadWallpaperPreview().then((image) => {
+        if (alive && read === wallpaperRevision.current) setWallpaper(image);
+      });
+    };
+    const onFocus = () => { refreshWallpaper(); readTarget(); void refreshOnFocus().catch(logError("refresh on focus")); };
     readWindowsPreferences();
+    refreshWallpaper();
     window.addEventListener("focus", onFocus);
     Promise.all([loadConfig(), getAutostart()])
       .then(([loaded, starts]) => {
@@ -167,7 +180,7 @@ export function App() {
           .then((found) => alive && setUpdateState(toUpdateState(found)))
           .catch(() => alive && setUpdateState({ kind: "error" }));
       })
-      .catch(() => alive && setFailed(true));
+      .catch((error) => alive && setFailed(String(error)));
     // The search window's "settings" result opens this app at its page.
     initialSection()
       .then((wanted) => { if (alive && wanted === "search") setSection("search"); })
@@ -177,10 +190,27 @@ export function App() {
     });
     getVersion()
       .then((current) => alive && setVersion(current))
-      .catch(() => { });
+      .catch(logError("version"));
     const progress = listen<ProgressEvent>("update-progress", ({ payload }) => {
       const share = payload.total ? Math.min(payload.downloaded / payload.total, 1) : null;
       setUpdateState((state) => (state.kind === "installing" ? { ...state, progress: share } : state));
+    });
+    const readTarget = () => {
+      void takeSettingsTarget().then((target) => {
+        if (alive && target === "weather") {
+          setSection("dock");
+          setWeatherTarget((current) => current + 1);
+        }
+      }).catch(logError("settings target"));
+    };
+    // Subscribe before consuming the initial target; the native one-shot state
+    // retains requests made before this webview finished loading.
+    const navigation = listen("settings-navigation", readTarget).then((unlisten) => {
+      if (alive) readTarget();
+      return unlisten;
+    }).catch(() => {
+      if (alive) readTarget();
+      return () => { };
     });
     let closing = false;
     const close = getCurrentWindow().onCloseRequested(async (event) => {
@@ -207,9 +237,20 @@ export function App() {
       window.clearTimeout(resetTimer.current);
       progress.then((unlisten) => unlisten()).catch(() => { });
       shown.then((unlisten) => unlisten()).catch(() => { });
+      navigation.then((unlisten) => unlisten()).catch(() => { });
       close.then((unlisten) => unlisten()).catch(() => { });
     };
   }, [flushSettings]);
+
+  useEffect(() => {
+    if (config && section === "dock" && weatherTarget) {
+      const target = document.getElementById("weather-settings");
+      if (target) {
+        target.scrollIntoView({ block: "start" });
+        setWeatherTarget(0);
+      }
+    }
+  }, [!!config, section, weatherTarget]);
 
   // Shows the change at once and saves the latest value shortly after, so a
   // slider drag does not write the file on every pixel.
@@ -222,15 +263,16 @@ export function App() {
     });
     pending.current = { ...pending.current, ...patch };
     if ("mascotCharacter" in patch) pendingMascotPreview.current = previewMascot;
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void flushSettings(), SAVE_DELAY_MS);
+    if (timer.current === undefined) {
+      timer.current = window.setTimeout(() => void flushSettings(), SAVE_INTERVAL_MS);
+    }
   }, [flushSettings]);
 
   const changeAutostart = useCallback((enabled: boolean) => {
     setAutostartState(enabled);
-    setAutostart(enabled).catch(() => {
+    setAutostart(enabled).catch((error) => {
       setAutostartState(!enabled);
-      setFailed(true);
+      setFailed(String(error));
     });
   }, []);
 
@@ -248,7 +290,7 @@ export function App() {
   }, []);
 
   const showNotes = useCallback((info: UpdateInfo) => {
-    if (info.notes) openReleaseNotes(info.notes).catch(() => { });
+    if (info.notes) openReleaseNotes(info.notes).catch(logError("release notes"));
   }, []);
 
   const showProject = useCallback(() => {
@@ -278,8 +320,8 @@ export function App() {
           },
         } : defaults),
       )
-      .catch(() => setFailed(true));
-  }, [config, confirmingReset, update]);
+      .catch((error) => setFailed(String(error)));
+  }, [confirmingReset, update]);
 
   const [iconPreview, setIconPreview] = useState<string | null>(null);
   const [iconProblem, setIconProblem] = useState<IconProblem | null>(null);
@@ -297,7 +339,7 @@ export function App() {
 
   const appearance = config?.appearance ?? "auto";
   useEffect(() => {
-    getCurrentWindow().setTheme(windowTheme(appearance)).catch(() => { });
+    getCurrentWindow().setTheme(windowTheme(appearance)).catch(logError("window theme"));
   }, [appearance]);
 
   if (!config) return <div className="window" />;
@@ -307,12 +349,12 @@ export function App() {
   const chooseFolder = () => {
     pickFolder(config.shortcutsFolder)
       .then((folder) => folder && update({ shortcutsFolder: folder }))
-      .catch(() => setFailed(true));
+      .catch((error) => setFailed(String(error)));
   };
   const chooseClockTarget = () => {
     pickClockTarget(config.menuBarClockTarget ?? null, t.clockTargetApps, t.clockTargetAllFiles)
       .then((target) => target && update({ menuBarClockTarget: target }))
-      .catch(() => setFailed(true));
+      .catch((error) => setFailed(String(error)));
   };
   const chooseMenuIcon = () => {
     pickMenuIcon(config.menuBarIconFile ?? null, t.menuBarIconImages)
@@ -325,10 +367,23 @@ export function App() {
   const menuIcon = config.menuBarIcon ?? "ring";
   const iconShown = config.menuBarCircle ?? true;
   const ownMenuBarTheme = config.menuBarAppearance != null;
+  const displays = windowsPreferences?.displays ?? [];
+  const selectedDisplay = displays.find((display) => display.id.toLowerCase() === config.dockMonitor?.toLowerCase());
+  const allDisplaysValue = "__all_displays__";
+  const monitorChoices = [
+    { value: "", label: t.dockMonitorAutomatic },
+    { value: allDisplaysValue, label: t.dockMonitorAll },
+    ...displays.map((display, index) => ({
+      value: display.id,
+      label: `${index + 1} · ${display.name} · ${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`,
+    })),
+  ];
+  if (config.dockMonitor && !selectedDisplay) {
+    monitorChoices.push({ value: config.dockMonitor, label: t.dockMonitorDisconnected });
+  }
   const themeChoices = THEMES.map((theme) => ({
     value: theme,
     label: themeName(t, theme),
-    detail: theme === "auto" || theme === "frosted" || theme === "liquidGlass" ? t.themeAutoDetail : undefined,
     preview: <ThemePreview appearance={theme} wallpaper={wallpaper} />,
   }));
   const appWindow = getCurrentWindow();
@@ -457,7 +512,10 @@ export function App() {
                   />
                 </SubRow>
               </Card>
-              <WallpaperGallery texts={t} onApplied={setWallpaper} />
+              <WallpaperGallery texts={t} onApplied={(image) => {
+                wallpaperRevision.current += 1;
+                setWallpaper(image);
+              }} />
             </>
           ) : section === "dock" ? (
             <>
@@ -472,6 +530,24 @@ export function App() {
                   ]}
                   onChange={(dockPosition) => update({ dockPosition })}
                 />
+                <Row label={t.dockMonitor}>
+                  <Select label={t.dockMonitor} value={config.dockAllDisplays ? allDisplaysValue : selectedDisplay?.id ?? config.dockMonitor ?? ""}
+                    options={monitorChoices} onChange={(dockMonitor) => update(dockMonitor === allDisplaysValue
+                      ? { dockAllDisplays: true }
+                      : { dockAllDisplays: false, dockMonitor: dockMonitor || null })} />
+                </Row>
+                {(displays.length !== 1 || config.dockApps === "display") && (
+                  <Row label={t.dockApps} hint={t.dockAppsHint}>
+                    <Select<DockApps> label={t.dockApps} value={config.dockApps ?? "all"}
+                      options={[{ value: "all", label: t.dockAppsAll }, { value: "display", label: t.dockAppsDisplay }]}
+                      onChange={(dockApps) => update({ dockApps })} />
+                  </Row>
+                )}
+                <Row label={t.dockEdgeGap}>
+                  <Slider label={t.dockEdgeGap} value={config.dockEdgeGap ?? 8}
+                    min={DOCK_EDGE_GAP.min} max={DOCK_EDGE_GAP.max}
+                    onChange={(dockEdgeGap) => update({ dockEdgeGap })} />
+                </Row>
                 <Row label={t.size}>
                   <Slider
                     label={t.size}
@@ -509,22 +585,20 @@ export function App() {
                 </SubRow>
               </Card>
               <Card title={t.groupBehavior}>
-                <Row label={t.dockHidingMode} hint={config.autoHide ? t.dockHidingAutomaticHint : config.smartHide ? t.dockHidingIntelligentHint : t.dockHidingVisibleHint}>
-                  <Select<DockHidingMode>
-                    label={t.dockHidingMode}
-                    value={config.autoHide ? "automatic" : config.smartHide ? "intelligent" : "visible"}
-                    options={[
-                      { value: "visible", label: t.dockHidingVisible },
-                      { value: "automatic", label: t.dockHidingAutomatic },
-                      { value: "intelligent", label: t.dockHidingIntelligent },
-                    ]}
-                    onChange={(mode) => update({ autoHide: mode === "automatic", smartHide: mode === "intelligent" })}
-                  />
-                </Row>
+                <VisualChoices<DockHidingMode>
+                  label={t.dockHidingMode}
+                  value={config.autoHide ? "automatic" : config.smartHide ? "intelligent" : "visible"}
+                  options={[
+                    { value: "visible", label: t.dockHidingVisible, hint: t.dockHidingVisibleHint, preview: <HidingPreview mode="visible" target="dock" wallpaper={wallpaper} /> },
+                    { value: "automatic", label: t.dockHidingAutomatic, hint: t.dockHidingAutomaticHint, preview: <HidingPreview mode="automatic" target="dock" wallpaper={wallpaper} /> },
+                    { value: "intelligent", label: t.dockHidingIntelligent, hint: t.dockHidingIntelligentHint, preview: <HidingPreview mode="intelligent" target="dock" wallpaper={wallpaper} /> },
+                  ]}
+                  onChange={(mode) => update({ autoHide: mode === "automatic", smartHide: mode === "intelligent" })}
+                />
                 <SubRow label={t.dockAutoHideSpeed} open={config.autoHide || (config.smartHide ?? false)}>
                   <Segmented<DockAutoHideSpeed>
                     label={t.dockAutoHideSpeed}
-                    value={config.dockAutoHideSpeed ?? "normal"}
+                    value={config.dockAutoHideSpeed ?? "fast"}
                     options={[
                       { value: "smooth", label: t.dockAutoHideSmooth },
                       { value: "normal", label: t.dockDensityNormal },
@@ -552,14 +626,15 @@ export function App() {
                     label={t.mascotCharacter}
                     hideLabel
                     columns={3}
-                    value={config.mascotCharacter ?? "crab"}
+                    value={config.mascotCharacter ?? "santa"}
                     options={[
-                      { value: "crab", label: t.mascotCrab, preview: <MascotPreview character="crab" /> },
-                      { value: "cat", label: t.mascotCat, preview: <MascotPreview character="cat" /> },
-                      { value: "fox", label: t.mascotFox, preview: <MascotPreview character="fox" /> },
-                      { value: "capybara", label: t.mascotCapybara, preview: <MascotPreview character="capybara" /> },
-                      { value: "mochi", label: t.mascotMochi, preview: <MascotPreview character="mochi" /> },
-                      { value: "girl", label: t.mascotGirl, preview: <MascotPreview character="girl" /> },
+                      { value: "santa", label: t.mascotSanta, preview: <MascotPreview character="santa" enabled={animations && config.mascot} /> },
+                      { value: "crab", label: t.mascotCrab, preview: <MascotPreview character="crab" enabled={animations && config.mascot} /> },
+                      { value: "cat", label: t.mascotCat, preview: <MascotPreview character="cat" enabled={animations && config.mascot} /> },
+                      { value: "fox", label: t.mascotFox, preview: <MascotPreview character="fox" enabled={animations && config.mascot} /> },
+                      { value: "capybara", label: t.mascotCapybara, preview: <MascotPreview character="capybara" enabled={animations && config.mascot} /> },
+                      { value: "mochi", label: t.mascotMochi, preview: <MascotPreview character="mochi" enabled={animations && config.mascot} /> },
+                      { value: "girl", label: t.mascotGirl, preview: <MascotPreview character="girl" enabled={animations && config.mascot} /> },
                     ]}
                     onChange={(mascotCharacter) => update({ mascotCharacter }, true)}
                     onReselect={(mascotCharacter) => update({ mascotCharacter }, true)}
@@ -568,7 +643,7 @@ export function App() {
                 <SubRow label={t.mascotAlwaysVisible} hint={t.mascotAlwaysVisibleHint} open={config.mascot}>
                   <Toggle
                     label={t.mascotAlwaysVisible}
-                    checked={config.mascotAlwaysVisible ?? false}
+                    checked={config.mascotAlwaysVisible ?? true}
                     onChange={(mascotAlwaysVisible) => update({ mascotAlwaysVisible })}
                   />
                 </SubRow>
@@ -593,6 +668,13 @@ export function App() {
                     onChange={(showRecents) => update({ showRecents })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="divider" />} label={t.separatePinned} hint={t.separatePinnedHint}>
+                  <Toggle
+                    label={t.separatePinned}
+                    checked={config.separatePinned ?? false}
+                    onChange={(separatePinned) => update({ separatePinned })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="jumpList" />} label={t.jumpLists} hint={t.jumpListsHint}>
                   <Toggle
                     label={t.jumpLists}
@@ -601,20 +683,19 @@ export function App() {
                   />
                 </Row>
               </Card>
-              <WeatherSettings config={config} texts={t} onChange={update} />
-              <Card title={t.dockItems}>
-                <Row label={t.showStart}>
-                  <Toggle label={t.showStart} checked={config.showStart ?? true} onChange={(showStart) => update({ showStart })} />
-                </Row>
-                <Row label={t.pinExplorer} hint={t.pinExplorerHint}>
-                  <Toggle label={t.pinExplorer} checked={config.pinExplorer ?? true} onChange={(pinExplorer) => update({ pinExplorer })} />
-                </Row>
-                <Row label={t.showDownloads}>
-                  <Toggle label={t.showDownloads} checked={config.showDownloads ?? true} onChange={(showDownloads) => update({ showDownloads })} />
-                </Row>
-                <Row label={t.showTrash}>
-                  <Toggle label={t.showTrash} checked={config.showTrash ?? true} onChange={(showTrash) => update({ showTrash })} />
-                </Row>
+              <div id="weather-settings">
+                <WeatherSettings config={config} texts={t} onChange={update} />
+              </div>
+              <Card>
+                <FeatureTiles
+                  label={t.dockItems}
+                  columns={4}
+                >
+                  <FeatureTile key="start" label={t.showStart} preview={<DockItemPreview item="start" />} checked={config.showStart ?? true} onChange={(showStart) => update({ showStart })} />
+                  <FeatureTile key="explorer" label={t.pinExplorer} hint={t.pinExplorerHint} preview={<DockItemPreview item="explorer" />} checked={config.pinExplorer ?? true} onChange={(pinExplorer) => update({ pinExplorer })} />
+                  <FeatureTile key="downloads" label={t.showDownloads} preview={<DockItemPreview item="downloads" />} checked={config.showDownloads ?? true} onChange={(showDownloads) => update({ showDownloads })} />
+                  <FeatureTile key="trash" label={t.showTrash} preview={<DockItemPreview item="trash" />} checked={config.showTrash ?? true} onChange={(showTrash) => update({ showTrash })} />
+                </FeatureTiles>
               </Card>
               <Card>
                 <Row icon={<SettingIcon name="folder" />} label={t.shortcutsFolder} hint={config.shortcutsFolder ?? t.shortcutsFolderHint}>
@@ -687,41 +768,34 @@ export function App() {
                     onChange={(menuBar) => update({ menuBar })}
                   />
                 </Row>
-                <SubRow
-                  label={t.menuBarHidingMode}
-                  hint={config.menuBarAutoHide ? t.menuBarAutoHideHint : config.menuBarSmartHide ? t.menuBarHidingIntelligentHint : t.menuBarHidingVisibleHint}
-                  open={config.menuBar}
-                >
-                  <Select<DockHidingMode>
+                <SubRow label={t.menuBarHidingMode} stacked open={config.menuBar}>
+                  <VisualChoices<DockHidingMode>
                     label={t.menuBarHidingMode}
+                    hideLabel
                     value={config.menuBarAutoHide ? "automatic" : config.menuBarSmartHide ? "intelligent" : "visible"}
                     options={[
-                      { value: "visible", label: t.dockHidingVisible },
-                      { value: "automatic", label: t.dockHidingAutomatic },
-                      { value: "intelligent", label: t.dockHidingIntelligent },
+                      { value: "visible", label: t.dockHidingVisible, hint: t.menuBarHidingVisibleHint, preview: <HidingPreview mode="visible" target="bar" wallpaper={wallpaper} /> },
+                      { value: "automatic", label: t.dockHidingAutomatic, hint: t.menuBarAutoHideHint, preview: <HidingPreview mode="automatic" target="bar" wallpaper={wallpaper} /> },
+                      { value: "intelligent", label: t.dockHidingIntelligent, hint: t.menuBarHidingIntelligentHint, preview: <HidingPreview mode="intelligent" target="bar" wallpaper={wallpaper} /> },
                     ]}
                     onChange={(mode) => update({ menuBarAutoHide: mode === "automatic", menuBarSmartHide: mode === "intelligent" })}
                   />
                 </SubRow>
-                <SubRow label={t.menuBarAllDisplays} hint={t.menuBarAllDisplaysHint} open={config.menuBar}>
-                  <Toggle
-                    label={t.menuBarAllDisplays}
-                    checked={config.menuBarAllDisplays ?? true}
-                    onChange={(menuBarAllDisplays) => update({ menuBarAllDisplays })}
-                  />
+                <SubRow label={t.menuBarContent} stacked open={config.menuBar}>
+                  <FeatureTiles label={t.menuBarContent} hideLabel>
+                    <FeatureTile key="music" label={t.menuBarMusic} hint={t.menuBarMusicHint} preview={<MusicTilePreview />} checked={config.menuBarMusic} onChange={(menuBarMusic) => update({ menuBarMusic })} />
+                    <FeatureTile key="ai" label={t.aiUsage} hint={t.aiUsageHint} preview={<UsageTilePreview />} checked={config.aiUsage} onChange={(aiUsage) => update({ aiUsage })} />
+                    <FeatureTile key="accessories" label={t.accessoryBattery} hint={t.accessoryBatteryHint} preview={<AccessoriesTilePreview />} checked={config.accessoryBattery} onChange={(accessoryBattery) => update({ accessoryBattery })} />
+                    <FeatureTile key="monitor" label={t.menuBarSystemMonitor} hint={t.menuBarSystemMonitorHint} preview={<MonitorTilePreview />} checked={config.menuBarSystemMonitor ?? false} onChange={(menuBarSystemMonitor) => update({ menuBarSystemMonitor })} />
+                    <FeatureTile key="notifications" label={t.menuBarNotifications} hint={t.menuBarNotificationsHint} preview={<NotificationsTilePreview />} checked={config.menuBarNotifications ?? false} onChange={(menuBarNotifications) => update({ menuBarNotifications })} />
+                    <FeatureTile key="displays" label={t.menuBarAllDisplays} hint={t.menuBarAllDisplaysHint} preview={<DisplaysTilePreview />} checked={config.menuBarAllDisplays ?? true} onChange={(menuBarAllDisplays) => update({ menuBarAllDisplays })} />
+                  </FeatureTiles>
                 </SubRow>
-                <SubRow label={t.menuBarMusic} hint={t.menuBarMusicHint} open={config.menuBar}>
+                <SubRow label={t.menuBarDimInactive} hint={t.menuBarDimInactiveHint} open={config.menuBar && (config.menuBarAllDisplays ?? true)}>
                   <Toggle
-                    label={t.menuBarMusic}
-                    checked={config.menuBarMusic}
-                    onChange={(menuBarMusic) => update({ menuBarMusic })}
-                  />
-                </SubRow>
-                <SubRow label={t.aiUsage} hint={t.aiUsageHint} open={config.menuBar}>
-                  <Toggle
-                    label={t.aiUsage}
-                    checked={config.aiUsage}
-                    onChange={(aiUsage) => update({ aiUsage })}
+                    label={t.menuBarDimInactive}
+                    checked={config.menuBarDimInactive ?? false}
+                    onChange={(menuBarDimInactive) => update({ menuBarDimInactive })}
                   />
                 </SubRow>
                 <SubRow
@@ -740,25 +814,26 @@ export function App() {
                     onChange={(menuBarIslandStyle) => update({ menuBarIslandStyle })}
                   />
                 </SubRow>
-                <SubRow label={t.accessoryBattery} hint={t.accessoryBatteryHint} open={config.menuBar}>
+                <SubRow
+                  label={t.islandHoverExpand}
+                  hint={t.islandHoverExpandHint}
+                  open={config.menuBar && (config.menuBarMusic || config.aiUsage)}
+                >
                   <Toggle
-                    label={t.accessoryBattery}
-                    checked={config.accessoryBattery}
-                    onChange={(accessoryBattery) => update({ accessoryBattery })}
+                    label={t.islandHoverExpand}
+                    checked={config.menuBarIslandHoverExpand ?? false}
+                    onChange={(menuBarIslandHoverExpand) => update({ menuBarIslandHoverExpand })}
                   />
                 </SubRow>
-                <SubRow label={t.menuBarSystemMonitor} hint={t.menuBarSystemMonitorHint} open={config.menuBar}>
+                <SubRow
+                  label={t.musicVisualizer}
+                  hint={t.musicVisualizerHint}
+                  open={config.menuBar && config.menuBarMusic}
+                >
                   <Toggle
-                    label={t.menuBarSystemMonitor}
-                    checked={config.menuBarSystemMonitor ?? false}
-                    onChange={(menuBarSystemMonitor) => update({ menuBarSystemMonitor })}
-                  />
-                </SubRow>
-                <SubRow label={t.menuBarNotifications} hint={t.menuBarNotificationsHint} open={config.menuBar}>
-                  <Toggle
-                    label={t.menuBarNotifications}
-                    checked={config.menuBarNotifications ?? false}
-                    onChange={(menuBarNotifications) => update({ menuBarNotifications })}
+                    label={t.musicVisualizer}
+                    checked={config.menuBarMusicVisualizer ?? false}
+                    onChange={(menuBarMusicVisualizer) => update({ menuBarMusicVisualizer })}
                   />
                 </SubRow>
                 <SubRow label={t.clockTarget} hint={config.menuBarClockTarget ?? ((config.calendar ?? true) ? t.clockTargetCalendar : t.clockTargetDefault)} open={config.menuBar}>
@@ -963,9 +1038,14 @@ export function App() {
             </>
           )}
           {failed ? (
-            <p className="error" role="alert">
-              {t.saveError}
-            </p>
+            <div className="error" role="alert">
+              <p>{t.saveError}</p>
+              <details>
+                <summary>{t.saveErrorDetails}</summary>
+                <pre>{failed}</pre>
+              </details>
+              {pending.current ? <button type="button" className="push" onClick={() => void flushSettings()}>{t.saveRetry}</button> : null}
+            </div>
           ) : null}
         </div>
       </main>

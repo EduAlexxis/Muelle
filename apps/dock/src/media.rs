@@ -5,7 +5,7 @@ use muelle_shell::{icons::IconImage, imagery};
 use std::{
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -27,6 +27,9 @@ use windows::{
     core::RuntimeType,
 };
 use windows_future::IAsyncOperation;
+
+mod selection;
+use selection::{Candidate, Selection};
 
 const SESSION: u8 = 1;
 const TRACK: u8 = 2;
@@ -145,6 +148,8 @@ pub enum Control {
 #[derive(Clone, Default, PartialEq)]
 pub struct Track {
     generation: u64,
+    pub player: u64,
+    pub players: Vec<Player>,
     pub title: String,
     pub artist: String,
     pub playing: bool,
@@ -155,9 +160,16 @@ pub struct Track {
     pub timeline: Option<Timeline>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Player {
+    pub id: u64,
+    pub name: String,
+    pub playing: bool,
+}
+
 impl Track {
     pub fn same_item(&self, other: &Self) -> bool {
-        self.generation == other.generation
+        self.generation == other.generation && self.player == other.player
     }
     pub fn seekable(&self) -> bool {
         self.timeline.is_some_and(Timeline::seekable)
@@ -172,6 +184,8 @@ impl Track {
     }
     pub fn same_content(&self, other: &Self) -> bool {
         self.generation == other.generation
+            && self.player == other.player
+            && self.players == other.players
             && self.title == other.title
             && self.artist == other.artist
             && self.playing == other.playing
@@ -184,6 +198,15 @@ impl Track {
                 (None, None) => true,
                 _ => false,
             }
+    }
+    pub fn adjacent_player(&self, direction: i8) -> Option<u64> {
+        let index = self
+            .players
+            .iter()
+            .position(|player| player.id == self.player)?;
+        let next = (index as isize + isize::from(direction)).rem_euclid(self.players.len() as isize)
+            as usize;
+        (self.players.len() > 1).then_some(self.players[next].id)
     }
 }
 
@@ -252,6 +275,7 @@ fn read_artwork(thumbnail: IRandomAccessStreamReference) -> Option<Arc<IconImage
 struct Events {
     wake: SyncSender<()>,
     dirty: Arc<AtomicU8>,
+    order: Arc<AtomicU64>,
 }
 
 impl Events {
@@ -268,6 +292,7 @@ pub struct Watch {
     commands: SyncSender<(u64, Control)>,
     seek: Arc<Mutex<SeekMailbox>>,
     progress: Arc<AtomicBool>,
+    selection: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -285,6 +310,7 @@ struct SeekMailbox {
 struct Requests {
     buttons: Receiver<(u64, Control)>,
     seek: Arc<Mutex<SeekMailbox>>,
+    selection: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 impl Watch {
@@ -298,10 +324,12 @@ impl Watch {
             events: Events {
                 wake,
                 dirty: Arc::new(AtomicU8::new(0)),
+                order: Arc::new(AtomicU64::new(0)),
             },
             commands,
             seek: Arc::new(Mutex::new(SeekMailbox::default())),
             progress: Arc::new(AtomicBool::new(false)),
+            selection: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -312,13 +340,16 @@ impl Watch {
         let (wake, inbox) = mpsc::sync_channel(1);
         let (commands, requests) = mpsc::sync_channel(4);
         let seek = Arc::new(Mutex::new(SeekMailbox::default()));
+        let selection = Arc::new(Mutex::new(None));
         let requests = Requests {
             buttons: requests,
             seek: seek.clone(),
+            selection: selection.clone(),
         };
         let events = Events {
             wake,
             dirty: Arc::new(AtomicU8::new(0)),
+            order: Arc::new(AtomicU64::new(0)),
         };
         {
             let (window, state, events) = (window.clone(), state.clone(), events.clone());
@@ -344,11 +375,19 @@ impl Watch {
             commands,
             seek,
             progress,
+            selection,
         })
     }
 
     pub fn snapshot(&self) -> Option<Track> {
         self.state.lock().ok().and_then(|state| state.clone())
+    }
+
+    pub fn select(&self, player: u64) {
+        if let Ok(mut selection) = self.selection.lock() {
+            *selection = Some((player, self.events.order.load(Ordering::Acquire)));
+        }
+        self.events.mark(0);
     }
 
     /// Subscribe only while the music popup is visible. Closing it also stops
@@ -435,40 +474,82 @@ fn complete_with_timeout<T: RuntimeType>(
     }
 }
 
+/// The name of the app behind a media session, from its `id` (an AppUserModelID
+/// or a program's path). An ID that is not a path is looked up among the
+/// apps Start lists, as Windows names them: a desktop app can set its own,
+/// and Spotify's `Chromium.XMKCWABY7LM27PKOU3VC6KPQ5E` showed as "Chromium",
+/// what was left of it after its last dot (issue #130).
+fn source_name(id: &str) -> String {
+    if id.contains(['\\', '/', ':']) {
+        return muelle_shell::names::display_name(id);
+    }
+    muelle_shell::names::shell_display_name(&format!("shell:AppsFolder\\{id}"))
+        .unwrap_or_else(|| muelle_shell::names::display_name(id))
+}
+
 struct Current {
     session: Session,
+    choice: Candidate,
+    name: String,
+    dirty: Arc<AtomicU8>,
+    playback_order: Arc<AtomicU64>,
     track_event: Option<i64>,
     playback_event: Option<i64>,
     timeline_event: Option<i64>,
     title: String,
     artist: String,
     artwork: Option<Arc<IconImage>>,
+    needs_track: bool,
 }
 
 impl Current {
-    fn new(session: Session, events: &Events) -> Self {
+    fn new(session: Session, id: u64, events: &Events) -> Self {
+        let dirty = Arc::new(AtomicU8::new(TRACK | PLAYBACK));
+        let playback_order = Arc::new(AtomicU64::new(0));
+        let name = session
+            .SourceAppUserModelId()
+            .ok()
+            .map(|id| source_name(&id.to_string_lossy()))
+            .unwrap_or_default();
         let track = events.clone();
         let playback = events.clone();
+        let track_dirty = dirty.clone();
+        let playback_dirty = dirty.clone();
+        let order = playback_order.clone();
         let track_event = session
             .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                track_dirty.fetch_or(TRACK, Ordering::Release);
                 track.mark(TRACK);
                 Ok(())
             }))
             .ok();
         let playback_event = session
             .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                order.fetch_max(
+                    playback.order.fetch_add(1, Ordering::AcqRel) + 1,
+                    Ordering::Release,
+                );
+                playback_dirty.fetch_or(PLAYBACK, Ordering::Release);
                 playback.mark(PLAYBACK);
                 Ok(())
             }))
             .ok();
         Self {
             session,
+            choice: Candidate {
+                id,
+                ..Default::default()
+            },
+            name,
+            dirty,
+            playback_order,
             track_event,
             playback_event,
             timeline_event: None,
             title: String::new(),
             artist: String::new(),
             artwork: None,
+            needs_track: true,
         }
     }
 
@@ -555,6 +636,8 @@ impl Current {
             .flatten();
         Some(Track {
             generation,
+            player: self.choice.id,
+            players: Vec::new(),
             title: self.title.clone(),
             artist: self.artist.clone(),
             artwork: self.artwork.clone(),
@@ -646,6 +729,12 @@ impl Drop for Current {
     }
 }
 
+fn session_is_live(manager: &Manager, session: &Session) -> bool {
+    manager
+        .GetSessions()
+        .is_ok_and(|sessions| sessions.into_iter().any(|candidate| &candidate == session))
+}
+
 fn run(
     window: &AtomicIsize,
     message: u32,
@@ -672,45 +761,113 @@ fn run(
             Ok(())
         }))
         .ok();
-    let mut current: Option<Current> = None;
+    let mut players: Vec<Current> = Vec::new();
+    let mut selection = Selection::default();
+    let mut next_id = 0;
+    let mut initialized = false;
     let mut generation: u64 = 0;
     events.mark(SESSION);
     while inbox.recv().is_ok() && window.load(Ordering::Acquire) != 0 {
-        let mut dirty = events.dirty.swap(0, Ordering::AcqRel);
-        if dirty & SESSION != 0 {
-            let session = manager.GetCurrentSession().ok();
-            if session.as_ref() != current.as_ref().map(|active| &active.session) {
-                current = session.map(|session| Current::new(session, events));
-                dirty |= TRACK;
-            }
-        }
-        let progress = progress.load(Ordering::Acquire);
-        if let Some(active) = &mut current {
-            active.watch_timeline(progress, events);
-        }
-        if dirty != 0 {
-            if dirty & TRACK != 0
-                && let Some(current) = &mut current
-            {
-                generation = generation.wrapping_add(1);
-                current.update_track();
-            }
-            let latest = current
-                .as_ref()
-                .and_then(|current| current.snapshot(generation, progress));
-            if let Ok(mut snapshot) = state.lock()
-                && *snapshot != latest
-            {
-                *snapshot = latest;
-                drop(snapshot);
-                let hwnd = window.load(Ordering::Acquire);
-                if hwnd != 0 {
-                    // SAFETY: Posts a notification by value to the bar. The
-                    // message holds no reference to the worker or its data.
-                    unsafe {
-                        let _ =
-                            PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+        let dirty = events.dirty.swap(0, Ordering::AcqRel);
+        if dirty & SESSION != 0
+            && let Ok(sessions) = manager.GetSessions()
+        {
+            let sessions: Vec<_> = sessions.into_iter().collect();
+            players.retain(|player| sessions.contains(&player.session));
+            for session in sessions {
+                if !players.iter().any(|player| player.session == session) {
+                    next_id += 1;
+                    let player = Current::new(session, next_id, events);
+                    // At startup recency is unknown; Windows breaks ties. A
+                    // newly connected player later can take over if playing.
+                    if initialized {
+                        player.playback_order.fetch_max(
+                            events.order.fetch_add(1, Ordering::AcqRel) + 1,
+                            Ordering::Release,
+                        );
                     }
+                    players.push(player);
+                }
+            }
+            initialized = true;
+        }
+        for player in &mut players {
+            let changed = player.dirty.swap(0, Ordering::AcqRel);
+            player.needs_track |= changed & TRACK != 0;
+            if changed & PLAYBACK != 0 {
+                let status = player
+                    .session
+                    .GetPlaybackInfo()
+                    .and_then(|info| info.PlaybackStatus())
+                    .ok();
+                player.choice.observe(
+                    matches!(
+                        status,
+                        Some(Status::Playing | Status::Paused | Status::Changing)
+                    ),
+                    status == Some(Status::Playing),
+                    player.playback_order.load(Ordering::Acquire),
+                );
+            }
+        }
+        let candidates: Vec<_> = players.iter().map(|player| player.choice).collect();
+        let system = manager.GetCurrentSession().ok().and_then(|session| {
+            players
+                .iter()
+                .find(|player| player.session == session)
+                .map(|player| player.choice.id)
+        });
+        if let Some((id, order)) = requests
+            .selection
+            .lock()
+            .ok()
+            .and_then(|mut choice| choice.take())
+        {
+            selection.select(id, order, &candidates);
+        }
+        let previous = selection.selected;
+        let selected = selection.update(&candidates, system);
+        let switched = previous != selected;
+        let progress = progress.load(Ordering::Acquire);
+        for player in &mut players {
+            player.watch_timeline(progress && Some(player.choice.id) == selected, events);
+        }
+        let available: Vec<_> = players
+            .iter()
+            .filter(|player| player.choice.available)
+            .map(|player| Player {
+                id: player.choice.id,
+                name: player.name.clone(),
+                playing: player.choice.playing,
+            })
+            .collect();
+        let mut current = players
+            .iter_mut()
+            .find(|player| Some(player.choice.id) == selected);
+        if let Some(active) = &mut current
+            && (switched || active.needs_track)
+        {
+            generation = generation.wrapping_add(1);
+            active.update_track();
+            active.needs_track = false;
+        }
+        let latest = current
+            .as_ref()
+            .and_then(|active| active.snapshot(generation, progress))
+            .map(|mut track| {
+                track.players = available;
+                track
+            });
+        if let Ok(mut snapshot) = state.lock()
+            && *snapshot != latest
+        {
+            *snapshot = latest;
+            drop(snapshot);
+            let hwnd = window.load(Ordering::Acquire);
+            if hwnd != 0 {
+                // SAFETY: The worker only posts a value to the live owner.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
                 }
             }
         }
@@ -720,9 +877,9 @@ fn run(
                 break;
             }
             if target == generation
-                && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK) == 0
+                && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
                 && let Some(active) = &current
-                && manager.GetCurrentSession().ok().as_ref() == Some(&active.session)
+                && session_is_live(&manager, &active.session)
             {
                 active.command(control);
                 navigated |= matches!(control, Control::Previous | Control::Next);
@@ -737,9 +894,9 @@ fn run(
             let accepted = if window.load(Ordering::Acquire) != 0
                 && !navigated
                 && seek.generation == generation
-                && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK) == 0
+                && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
                 && let Some(active) = &current
-                && manager.GetCurrentSession().ok().as_ref() == Some(&active.session)
+                && session_is_live(&manager, &active.session)
             {
                 active.seek(seek.fraction)
             } else {
@@ -765,6 +922,83 @@ fn run(
 mod native_probe {
     use super::*;
     use anyhow::Context;
+
+    /// Read-only: names an app from the ID Start lists it under, as the
+    /// Explorer's is, without a package's `!`; an unknown ID keeps the
+    /// former fallback.
+    #[test]
+    #[ignore = "reads the Start menu's app list"]
+    fn native_a_session_is_named_after_the_app_start_lists() {
+        // SAFETY: This test's own thread; never uninitialized while it runs.
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+        };
+        let explorer = source_name("Microsoft.Windows.Explorer");
+        assert!(
+            !explorer.is_empty() && explorer != "Microsoft.Windows",
+            "{explorer}"
+        );
+        assert_eq!(source_name("Muelle.NoSuchApp"), "Muelle");
+    }
+
+    #[test]
+    fn the_player_selector_wraps_and_selection_never_sends_transport_commands() -> anyhow::Result<()>
+    {
+        let mut track = Track::test_fixture();
+        track.player = 1;
+        track.players = vec![
+            Player {
+                id: 1,
+                name: "Spotify".into(),
+                playing: true,
+            },
+            Player {
+                id: 2,
+                name: "Browser".into(),
+                playing: false,
+            },
+            Player {
+                id: 3,
+                name: "Video".into(),
+                playing: true,
+            },
+        ];
+        assert_eq!(track.adjacent_player(-1), Some(3));
+        assert_eq!(track.adjacent_player(1), Some(2));
+        let mut watch = Watch::test_snapshot(track.clone());
+        let (commands, requests) = mpsc::sync_channel(4);
+        watch.commands = commands;
+        watch.select(2);
+        assert_eq!(
+            *watch
+                .selection
+                .lock()
+                .map_err(|_| anyhow::anyhow!("selection poisoned"))?,
+            Some((2, 0))
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "choosing a player must not pause or play any session"
+        );
+        track.players.truncate(1);
+        assert_eq!(track.adjacent_player(1), None);
+        track.players.clear();
+        assert_eq!(track.adjacent_player(-1), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_player_switch_invalidates_seek_and_content_even_for_identical_tracks() {
+        let old = Track::test_fixture();
+        let mut other = old.clone();
+        other.player = 2;
+        assert!(!old.same_seek_target(&other));
+        assert!(!old.same_content(&other));
+        assert!(!old.same_item(&other));
+    }
 
     #[test]
     fn seeking_respects_nonzero_origins_player_limits_and_invalid_ranges() -> anyhow::Result<()> {
@@ -946,10 +1180,12 @@ mod native_probe {
             events: Events {
                 wake,
                 dirty: Arc::new(AtomicU8::new(0)),
+                order: Arc::new(AtomicU64::new(0)),
             },
             commands,
             seek: Arc::new(Mutex::new(SeekMailbox::default())),
             progress: Arc::new(AtomicBool::new(false)),
+            selection: Arc::new(Mutex::new(None)),
         };
         watch.show_progress(false);
         assert!(inbox.try_recv().is_err());
@@ -1017,8 +1253,9 @@ mod native_probe {
                 let events = Events {
                     wake,
                     dirty: Arc::new(AtomicU8::new(0)),
+                    order: Arc::new(AtomicU64::new(0)),
                 };
-                let mut current = Current::new(session, &events);
+                let mut current = Current::new(session, 1, &events);
                 current.update_track();
                 current.watch_timeline(true, &events);
                 assert!(current.timeline_event.is_some());

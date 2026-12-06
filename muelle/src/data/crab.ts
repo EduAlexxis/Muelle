@@ -204,11 +204,11 @@ export const crabIntro = {
 } as const;
 
 export const crabFacts = [
-  "Never all the time: only on moments like these, the battery and the network too.",
+  "Santa by default; choose your companion and when it appears in Settings.",
   "Hover over it and it reacts.",
   "Runs in the system compositor; zero cost while away.",
-  "Settings → Dock → Mascot on special moments.",
+  "Settings → Dock → Mascot.",
 ] as const;
 
 /** The mascots to pick from, as Settings names them. */
-export const mascotChoices = ["crab", "cat", "fox", "capybara", "mochi", "girl"] as const;
+export const mascotChoices = ["santa", "crab", "cat", "fox", "capybara", "mochi", "girl"] as const;

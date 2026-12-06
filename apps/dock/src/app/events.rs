@@ -11,15 +11,15 @@ use windows::Win32::{
         Accessibility::HWINEVENTHOOK,
         Input::KeyboardAndMouse::GetCapture,
         WindowsAndMessaging::{
-            DefWindowProcW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE,
-            EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-            EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, HMENU, KillTimer, MA_ACTIVATE,
-            MA_NOACTIVATE, OBJID_WINDOW, PostMessageW, PostQuitMessage, SPI_SETDESKWALLPAPER,
-            SetTimer, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-            WM_DWMCOLORIZATIONCOLORCHANGED, WM_INITMENUPOPUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-            WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-            WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK,
-            WTS_SESSION_UNLOCK,
+            DefWindowProcW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, HMENU,
+            KillTimer, MA_ACTIVATE, MA_NOACTIVATE, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+            SPI_SETDESKWALLPAPER, SetTimer, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_INITMENUPOPUP, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+            WM_RBUTTONUP, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_WTSSESSION_CHANGE,
+            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -34,12 +34,12 @@ use super::{
     BIN_CHANGED, BIN_DELAY_MS, BIN_STATE, BIN_TIMER, BREAK_TIMER, CONFIG_CHANGED, DOCK_MOVED,
     DRAG_CANCELLED, DRAG_TIMER, DROP_RUN, EDGE_TIMER, FULLSCREEN_TIMER, HEALTH_CHECK, HIDE_TIMER,
     HSHELL_FLASH, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_RUDEAPPACTIVATED, HSHELL_WINDOWACTIVATED,
-    HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER, Outside,
+    HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER, MENU_BAR_START, Outside,
     PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, PINS_CHANGED,
     PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK,
     SPI_SETWORKAREA, SPRING_TIMER, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED,
     TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER,
-    UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -86,6 +86,7 @@ pub(super) unsafe extern "system" fn on_win_event(
         // its thumbnail and skipped the genie on its next minimize.
         with_app("restaurar", App::sync);
     } else if event == EVENT_SYSTEM_FOREGROUND {
+        launcher::hidden_icons_lost_focus();
         if tracker::is_task_switcher(hwnd) {
             with_app("Alt+Tab", App::task_switcher_opened);
         } else if taskbar::is_hidden(hwnd) && !launcher::opening_hidden_icons() {
@@ -95,13 +96,35 @@ pub(super) unsafe extern "system" fn on_win_event(
             with_app("ventana activa", App::on_foreground_changed);
         }
     } else if event == EVENT_OBJECT_LOCATIONCHANGE {
+        if child == 0 {
+            launcher::follow_hidden_icons(hwnd);
+            launcher::hide_hidden_icons_tooltip(hwnd);
+            taskbar::hide_ghost_popup(hwnd);
+            with_app("pantalla de una app", |app| {
+                if app.queue_display_app(hwnd.0 as isize) {
+                    unsafe {
+                        SetTimer(Some(main_window()), FULLSCREEN_TIMER, SYNC_DELAY_MS, None);
+                    }
+                }
+                Ok(())
+            });
+        }
         // Only the foreground top-level window matters. Ignore child controls,
         // carets and background animations, and coalesce resize bursts using
         // the existing full-screen timer, without enumerating apps or polling.
         if child == 0 && hwnd.0 as isize == tracker::foreground_window() {
             unsafe { SetTimer(Some(main_window()), FULLSCREEN_TIMER, SYNC_DELAY_MS, None) };
         }
+    } else if event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_SHOW {
+        if child == 0 {
+            launcher::follow_hidden_icons(hwnd);
+            launcher::hide_hidden_icons_tooltip(hwnd);
+        }
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
+        with_app("pantalla al terminar un movimiento", |app| {
+            app.queue_display_app(hwnd.0 as isize);
+            Ok(())
+        });
         // A window let go of after a drag, even one that did not move at the
         // end: the same re-check, which keeps its title bar out from under
         // the menu bar (issue #53). One event per drag.
@@ -133,7 +156,7 @@ pub(super) fn with_app_value<T: Default>(
 
 pub fn menu_bar_clicked(x: f32, y: f32) {
     with_app_then("barra superior", |app| {
-        let Some(window) = app.menubar.as_ref().map(MenuBar::window) else {
+        let Some(window) = app.menubar.as_ref().map(|bar| bar.window().0 as isize) else {
             return Ok(None);
         };
         press_menu_bar(app, window, x, y)
@@ -338,6 +361,23 @@ pub fn menu_bar_fold_done() {
     });
 }
 
+pub fn menu_bar_tray_changed(registry: bool) {
+    with_app("iconos de bandeja", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.tray_changed(&app.gfx, registry)?;
+        }
+        Ok(())
+    });
+}
+pub fn menu_bar_tray_context(x: f32, y: f32) {
+    with_app("menú de bandeja", |app| {
+        if let Some(bar) = &app.menubar {
+            bar.tray_context(x, y);
+        }
+        Ok(())
+    });
+}
+
 /// The pointer or a timer on a copy of the menu bar on another display: the
 /// same handling as the primary bar's. Returns whether a scroll was used.
 pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> bool {
@@ -353,6 +393,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
         let mut click = None;
         primary.with_bar(&gfx, hwnd.0 as isize, |bar| {
             match event {
+                MirrorEvent::Context(x, y) => bar.tray_context(x, y),
                 MirrorEvent::Press(x, y) => {
                     if !bar.press_progress(&gfx, x, y)? {
                         bar.press_volume(&gfx, x, y)?;
@@ -375,7 +416,10 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::PointerMoved(x, y) => bar.pointer_moved(&gfx, x, y)?,
                 MirrorEvent::CheckPointer if !menu_open => bar.check_pointer(&gfx)?,
                 MirrorEvent::CheckPointer => {}
+                MirrorEvent::IslandHover if !menu_open => bar.island_hover_tick(&gfx)?,
+                MirrorEvent::IslandHover => {}
                 MirrorEvent::FinishHide(epoch) => bar.finish_hide(&gfx, epoch)?,
+                MirrorEvent::FinishPanelClose(epoch) => bar.finish_panel_close(&gfx, epoch)?,
                 MirrorEvent::Scroll(point, delta) => used = bar.scroll_usage_at(point, delta)?,
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
                 MirrorEvent::ProgressTick => bar.progress_tick(&gfx)?,
@@ -459,9 +503,23 @@ pub fn menu_bar_monitor_tick() {
     });
 }
 
+pub fn menu_bar_input_tick() {
+    with_app("modo de entrada", |app| match &mut app.menubar {
+        Some(bar) => bar.input_tick(&app.gfx),
+        None => Ok(()),
+    });
+}
+
 pub fn menu_bar_media_changed() {
     with_app("reproducción", |app| match &mut app.menubar {
         Some(bar) => bar.media_changed(&app.gfx),
+        None => Ok(()),
+    });
+}
+
+pub fn menu_bar_music_levels_changed() {
+    with_app("music levels", |app| match &mut app.menubar {
+        Some(bar) => bar.music_levels_changed(),
         None => Ok(()),
     });
 }
@@ -497,7 +555,7 @@ pub fn menu_bar_accessories_reset() {
 pub fn multi_window_view_tick() {
     with_app("vistas de ventanas", |app| {
         if let Some(view) = &mut app.preview
-            && !view.tick()?
+            && !view.tick(&app.last_rects)?
         {
             app.close_preview();
             app.render()?;
@@ -646,10 +704,30 @@ pub fn menu_bar_finish_hide(completed_epoch: Option<usize>) {
     });
 }
 
+pub fn menu_bar_finish_panel_close(completed_epoch: Option<usize>) {
+    with_app("cerrar panel", |app| match &mut app.menubar {
+        Some(bar) => bar.finish_panel_close(&app.gfx, completed_epoch),
+        None => Ok(()),
+    });
+}
+
 pub fn menu_bar_pointer_moved(x: f32, y: f32) {
     with_app("barra superior", |app| match &mut app.menubar {
         Some(bar) => bar.pointer_moved(&app.gfx, x, y),
         None => Ok(()),
+    });
+}
+
+pub fn menu_bar_island_hover_tick() {
+    with_app("barra superior", |app| {
+        if app.menu_open {
+            Ok(())
+        } else {
+            match &mut app.menubar {
+                Some(bar) => bar.island_hover_tick(&app.gfx),
+                None => Ok(()),
+            }
+        }
     });
 }
 
@@ -716,10 +794,20 @@ pub(super) unsafe extern "system" fn wndproc(
     l: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_TIMER if w.0 == super::backdrops::STARTUP_TIMER => {
+            with_app(
+                "recuperación inicial del cristal",
+                App::startup_backdrop_tick,
+            );
+        }
         BACKDROP_REFRESH => {
             BACKDROP_PENDING.store(false, Ordering::Relaxed);
             with_app("cristal del fondo de pantalla", App::refresh_backdrops);
         }
+        // The guard's probe can land while the dock answers another call
+        // (it is sent, not posted): the dock is evidently alive, and the
+        // device is checked at the next probe.
+        HEALTH_CHECK if app_busy() => {}
         HEALTH_CHECK => with_app("estado del dispositivo gráfico", |app| {
             app.gfx.check_device()
         }),
@@ -746,6 +834,7 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_MOUSEMOVE => with_app("movimiento del ratón", App::on_mouse_move),
         WM_MOUSELEAVE => with_app("salida del ratón", App::on_tracked_mouse_leave),
+        MENU_BAR_START => with_app("barra superior", App::start_menu_bar),
         DOCK_MOVED => with_app("cambio de pantalla", |app| {
             app.set_moving(false);
             Ok(())
@@ -795,6 +884,11 @@ pub(super) unsafe extern "system" fn wndproc(
                 }
             }
         }
+        // The dock moving its own windows to a display of another scale
+        // (`App::reveal_dock`): Windows sends this during that move, which
+        // already rebuilds the dock for the new display and closes what
+        // belonged to the old one. Nothing is dropped (issue #120).
+        WM_DPICHANGED if app_busy() => {}
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with_app("entorno del popup del clima", |app| {
                 app.weather_environment_changed(matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED));
@@ -809,9 +903,7 @@ pub(super) unsafe extern "system" fn wndproc(
             }
             if msg == WM_DPICHANGED {
                 // Windows rescaled a dock window: rebuild now rather than
-                // show it at the wrong scale while the displays settle. When
-                // the dock itself is moving its windows, the app is busy and
-                // this is skipped: its new stage already has the right scale.
+                // show it at the wrong scale while the displays settle.
                 with_app("escala de pantalla", |app| {
                     DISPLAYS_CHANGED.store(false, Ordering::Relaxed);
                     app.rebuild()
@@ -952,6 +1044,7 @@ pub(super) unsafe extern "system" fn wndproc(
                     } else {
                         app.refresh()?;
                     }
+                    app.refresh_backdrops()?;
                     app.update_fullscreen()?;
                     app.power_moment();
                     Ok(())

@@ -9,6 +9,12 @@ mod gfx;
 #[path = "../../../apps/dock/src/mascot.rs"]
 mod mascot;
 
+mod app {
+    // This capture probe plays finite acts, not the interactive companion.
+    // Keep its shared module's event boundary without starting the Dock runtime.
+    pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
+}
+
 use std::{
     io::Write,
     time::{Duration, Instant},
